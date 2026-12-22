@@ -1,3 +1,5 @@
+import { createWorld, junctionLayout, placementError, profiles, stepWorld } from './case4';
+import { TRAVEL_RATE } from './motion';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
 import { Html, OrbitControls, TransformControls, useGLTF } from '@react-three/drei';
@@ -5,7 +7,7 @@ import { Box3, Vector3 } from 'three';
 import { CityScene } from './CityScene';
 import { captureFreeRoamMouse, FreeRoamFlightCamera } from './Canvas3D';
 import { scenarioRoadHeight } from './case2Simulation';
-import { addScenarioVehicles, createSavedDenseFlowScenario, HEADINGS, ONCOMING_FLOW_POLICY, requestAmbulanceBackout, stageScenario, stepScenario } from './scenarioTraffic';
+import { addScenarioVehicles, createLaneChangeScenario, createSavedDenseFlowScenario, HEADINGS, requestAmbulanceBackout, stageScenario, stepScenario } from './scenarioTraffic';
 
 const directions = { N: 'North', E: 'East', S: 'South', W: 'West' };
 const control = 'rounded border border-slate-600 bg-slate-900 px-2.5 py-1.5 text-slate-100 disabled:opacity-40';
@@ -44,8 +46,8 @@ function CoordinateInput({ label, value, onCommit }) {
 }
 
 function snapshot(vehicles) {
-  return vehicles.map(({ id, kind, heading, modelIdx, x, y, z, parked }) => ({
-    id, kind, heading, modelIdx, x, y, z, parked, rotation: HEADINGS[heading].rotation, speed: 0,
+  return vehicles.map(({ id, kind, heading, modelIdx, x, y, z, parked, profile }) => ({
+    id, kind, heading, modelIdx, x, y, z, parked, ...(profile ? { profile } : {}), rotation: HEADINGS[heading].rotation, speed: 0,
     status: parked ? 'Parked obstacle' : 'Ready',
   }));
 }
@@ -68,8 +70,13 @@ function ScenarioVehicle({ vehicle, editing, selected, onSelect, onMove, onRotat
 
   useFrame(() => {
     if (editing || !group.current) return;
-    group.current.position.set(vehicle.x, vehicle.y, vehicle.z);
-    group.current.rotation.y = vehicle.rotation;
+    const from = vehicle.previousPose || vehicle;
+    const t = vehicle.renderFraction ?? 1;
+    group.current.position.set(
+      from.x + (vehicle.x-from.x)*t, from.y + (vehicle.y-from.y)*t, from.z + (vehicle.z-from.z)*t
+    );
+    const angle = vehicle.rotation-from.rotation;
+    group.current.rotation.y = from.rotation + Math.atan2(Math.sin(angle),Math.cos(angle))*t;
   }, -0.5);
 
   return (
@@ -119,22 +126,28 @@ function ScenarioVehicle({ vehicle, editing, selected, onSelect, onMove, onRotat
   );
 }
 
-function ScenarioClock({ vehicles, running, movingOncoming, onTick, onComplete }) {
+function ScenarioClock({ vehicles, running, world, onTick, onComplete }) {
   const sinceUpdate = useRef(0);
   const accumulated = useRef(0);
   useFrame((_, delta) => {
     if (!running) return;
     accumulated.current += Math.min(delta, .25);
     while (accumulated.current >= .04) {
-      stepScenario(vehicles, .04, movingOncoming ? ONCOMING_FLOW_POLICY : undefined);
+      for (const v of vehicles) {
+        const {x,y,z,rotation} = v;
+        v.previousPose = {x,y,z,rotation};
+      }
+      if (world) stepWorld(world, .04 * TRAVEL_RATE);
+      else stepScenario(vehicles, .04 * TRAVEL_RATE);
       accumulated.current -= .04;
       sinceUpdate.current += .04;
     }
+    for (const v of vehicles) v.renderFraction = v.done ? 1 : accumulated.current/.04;
     if (sinceUpdate.current >= .16) {
       sinceUpdate.current = 0;
       onTick(vehicles);
     }
-    if (vehicles.filter(vehicle => vehicle.kind === 'ambulance').every(vehicle => vehicle.done)) {
+    if (world ? vehicles.every(v => v.done || v.parked) : vehicles.filter(vehicle => vehicle.kind === 'ambulance').every(vehicle => vehicle.done)) {
       onTick(vehicles);
       onComplete();
     }
@@ -143,6 +156,10 @@ function ScenarioClock({ vehicles, running, movingOncoming, onTick, onComplete }
 }
 
 export function ScenarioWorkbench({ caseNumber, initialVehicles, resumeOnEdit, importAdjustments = 0, onSave, onMenu, onOriginal }) {
+  const sandbox = caseNumber === 4;
+  const [world, setWorld] = useState(null);
+  const [compact, setCompact] = useState(false);
+  const [signal, setSignal] = useState('Auto');
   const [setup, setSetup] = useState(() => snapshot(initialVehicles));
   const [draft, setDraft] = useState(() => snapshot(initialVehicles));
   const [runtime, setRuntime] = useState(null);
@@ -167,6 +184,21 @@ export function ScenarioWorkbench({ caseNumber, initialVehicles, resumeOnEdit, i
   const cars = vehicles.filter(vehicle => vehicle.kind === 'car').length;
   const ambulances = vehicles.length - cars;
 
+  function saveLocal() {
+    try {
+      localStorage.setItem('semtos.case4', JSON.stringify(snapshot(draft)));
+      setMessage('Layout saved in this browser.');
+    } catch { setMessage('Browser storage unavailable.'); }
+  }
+
+  function loadLocal() {
+    try {
+      const layout=JSON.parse(localStorage.getItem('semtos.case4'));
+      if (!Array.isArray(layout)) return setMessage('Save a layout first.');
+      replaceLayout(snapshot(layout));
+    } catch { setMessage('Unable to open the saved layout.'); }
+  }
+
   function changeDraft(next) {
     changed.current = true;
     setDraft(next);
@@ -189,7 +221,9 @@ export function ScenarioWorkbench({ caseNumber, initialVehicles, resumeOnEdit, i
   }
 
   function replaceLayout(next) {
-    nextId.current = next.length + 1;
+    nextId.current = Math.max(0,...next.map(v=>Number(v.id.match(/\d+$/)?.[0] || 0)))+1;
+    setWorld(null);
+    setSignal('Auto');
     resume.current = false;
     changed.current = false;
     setRunning(false);
@@ -223,14 +257,19 @@ export function ScenarioWorkbench({ caseNumber, initialVehicles, resumeOnEdit, i
 
   function launch(placements = editing ? draft : setup) {
     const layout = snapshot(placements);
-    const staged = stageScenario(layout);
+    const staged = sandbox ? { error: placementError(layout) } : stageScenario(layout);
     if (staged.error) {
       setMessage(staged.error);
       return false;
     }
     setSetup(layout);
     if (changed.current || caseNumber === 4) onSave(layout);
-    setRuntime(staged.vehicles);
+    if (sandbox) {
+      const simulation = createWorld(layout);
+      simulation.control = signal;
+      setWorld(simulation);
+      setRuntime(simulation.vehicles);
+    } else setRuntime(staged.vehicles);
     setEditing(false);
     setRunning(true);
     setCompleted(false);
@@ -252,7 +291,7 @@ export function ScenarioWorkbench({ caseNumber, initialVehicles, resumeOnEdit, i
       }
       resume.current = running;
       setRunning(false);
-      setDraft(snapshot(runtime || setup));
+      setDraft(snapshot(sandbox ? (runtime || setup).filter(v=>!v.done) : runtime || setup));
       setEditing(true);
       setMessage('');
       changed.current = false;
@@ -269,6 +308,7 @@ export function ScenarioWorkbench({ caseNumber, initialVehicles, resumeOnEdit, i
         setSetup(snapshot(draft));
         onSave(snapshot(draft));
         setRuntime(null);
+        setWorld(null);
         setCompleted(false);
       }
       setEditing(false);
@@ -298,13 +338,18 @@ export function ScenarioWorkbench({ caseNumber, initialVehicles, resumeOnEdit, i
   });
 
   const onTick = useCallback(current => {
+    if (sandbox) {
+      setActivity(current.filter(v=>!v.done && (v.kind==='ambulance' || v.status.startsWith('Blocked')))
+        .map(({id,status})=>({id,status})));
+      return;
+    }
     setActivity(current.filter(vehicle => vehicle.kind === 'ambulance' ||
       ['Yielding', 'Waiting for a gap', 'Holding the rescue lane', 'Making room for a neighbor'].includes(vehicle.status) ||
       vehicle.status.endsWith(' to open a gap') ||
       vehicle.id === selection)
       .sort((a, b) => diagnosticPriority(a) - diagnosticPriority(b))
       .map(vehicle => ({ id: vehicle.id, status: driverStatus(vehicle) })));
-  }, [selection]);
+  }, [selection, sandbox]);
   const onComplete = useCallback(() => {
     setRunning(false);
     setCompleted(true);
@@ -333,18 +378,20 @@ export function ScenarioWorkbench({ caseNumber, initialVehicles, resumeOnEdit, i
           <OrbitControls makeDefault target={[-17, 0, 4]} minDistance={8} maxDistance={210} maxPolarAngle={Math.PI / 2.15} />}
         <Suspense fallback={<Html center><span className="whitespace-nowrap rounded bg-slate-950 px-3 py-2 text-sm">Loading city…</span></Html>}>
           <CityScene />
-          {vehicles.map(vehicle => (
+          {vehicles.map(vehicle => sandbox && vehicle.done ? null : (
             <ScenarioVehicle key={vehicle.id} vehicle={vehicle} editing={editing} selected={selection === vehicle.id}
               onSelect={setSelection} onMove={moveVehicle} onRotate={rotateVehicle} rotating={rotating} />
           ))}
-          <ScenarioClock vehicles={runtime || []} running={running && !editing} movingOncoming={caseNumber === 4} onTick={onTick} onComplete={onComplete} />
+          <ScenarioClock vehicles={runtime || []} running={running && !editing} world={world} onTick={onTick} onComplete={onComplete} />
         </Suspense>
       </Canvas>
       <section aria-label="Scenario controls" className="absolute left-4 top-4 max-h-[calc(100%-2rem)] w-80 max-w-[calc(100%-2rem)] overflow-auto rounded-xl border border-sky-400/35 bg-slate-950/95 p-4 text-sm shadow-2xl">
         <div className="flex items-start justify-between gap-2">
-          <div><span className="font-mono text-xs text-sky-300">CASE 0{caseNumber}</span><h1 className="font-semibold">{caseNumber === 4 ? 'Custom scenarios' : 'Scenario editor'}</h1></div>
+          <div><span className="font-mono text-xs text-sky-300">CASE 0{caseNumber}</span><h1 className="font-semibold">{sandbox ? 'Traffic sandbox' : 'Scenario editor'}</h1></div>
+          {sandbox && <button className={control} onClick={()=>setCompact(!compact)}>{compact?'Show':'Hide'}</button>}
           <button className={control} onClick={leave}>Menu</button>
         </div>
+        {!compact && <>
         <div className="mt-3 flex flex-wrap gap-2">
           <button className={control} onClick={toggleEdit}>{editing ? 'Finish edit [E]' : 'Edit [E]'}</button>
           <button className={control} onClick={toggleFreeRoam}>{freeRoam ? 'Orbit view [C]' : 'Free roam [C]'}</button>
@@ -352,7 +399,7 @@ export function ScenarioWorkbench({ caseNumber, initialVehicles, resumeOnEdit, i
             {runtime && !editing ? 'Restart' : 'Run [Enter]'}
           </button>
           {runtime && !editing && !completed && <button className={control} onClick={() => setRunning(active => !active)}>{running ? 'Pause [F]' : 'Resume [F]'}</button>}
-          {runtime && !editing && !completed && (
+          {!sandbox && runtime && !editing && !completed && (
             <button className={control} onClick={() => {
               if (requestAmbulanceBackout(runtime)) {
                 setMessage('Ambulance reversing along its approach.');
@@ -364,10 +411,14 @@ export function ScenarioWorkbench({ caseNumber, initialVehicles, resumeOnEdit, i
           )}
           {onOriginal && <button className={control} onClick={onOriginal}>Original demo</button>}
         </div>
-        {caseNumber === 4 && (
+        {sandbox && editing && (
           <div className="mt-2 flex flex-wrap gap-2">
-            <button className={control} onClick={() => replaceLayout([])}>Reset</button>
-            <button className={control} onClick={() => replaceLayout(createSavedDenseFlowScenario())}>Load dense one-way example</button>
+            <button className={control} onClick={() => replaceLayout(junctionLayout())}>Junction</button>
+            <button className={control} onClick={() => replaceLayout(createLaneChangeScenario(1,{roadBlocked:true}))}>Roadblock</button>
+            <button className={control} onClick={() => replaceLayout([])}>Clear</button>
+            <button className={control} onClick={saveLocal}>Save</button>
+            <button className={control} onClick={loadLocal}>Load</button>
+            <button className={control} onClick={() => replaceLayout(createSavedDenseFlowScenario())}>Oncoming</button>
           </div>
         )}
         <div className="mt-2 text-xs text-slate-300">
@@ -375,6 +426,28 @@ export function ScenarioWorkbench({ caseNumber, initialVehicles, resumeOnEdit, i
             editing ? 'Select a vehicle, then drag its arrows on the road.' : running ? 'Running' : completed ? 'Run complete' : 'Ready to run'}
           {' · '}{cars} {cars === 1 ? 'car' : 'cars'} · {ambulances} {ambulances === 1 ? 'ambulance' : 'ambulances'}
         </div>
+        {sandbox && world && !editing && <div className="mt-3 space-y-2 border-t border-slate-700 pt-3 text-xs">
+          <div className="flex justify-between text-slate-300"><span>{vehicles.filter(v=>v.done).length} exited · {world.blocked} blocked</span>
+            <span>{(world.time/TRAVEL_RATE).toFixed(1)} s</span></div>
+          <label className="flex items-center justify-between">Junction · {world.open==='Hold'?'All red':world.open==='EW'?'E / W':world.open==='NS'?'N / S':'Ready'}
+            <select aria-label="Junction control" className={control} value={signal} onChange={e=>{setSignal(e.target.value);world.control=e.target.value;}}>
+              <option value="Auto">Automatic</option><option value="EW">East / West</option><option value="NS">North / South</option><option value="Hold">All red</option>
+            </select>
+          </label>
+          <label className="block">Inspect driver
+            <select className={`mt-1 w-full ${control}`} value={selection || ''} onChange={e=>setSelection(e.target.value || null)}>
+              <option value="">Click a vehicle or select here</option>
+              {vehicles.map(v=><option key={v.id} value={v.id}>{v.id}{v.done?' · exited':''}</option>)}
+            </select>
+          </label>
+          {selected && <div className="space-y-1 rounded-lg border border-sky-400/30 bg-sky-400/10 p-3" aria-label="Driver reasoning">
+            <div className="flex justify-between"><strong>{selected.id} · {directions[selected.heading]}</strong><span>{selected.kind==='ambulance'?'Emergency':selected.parked?'Parked':selected.profile||'Normal'}</span></div>
+            <p className="text-sm text-sky-200">{selected.status}</p>
+            <p>{selected.brain.reason}</p>
+            {!selected.done && !selected.parked && <p className="text-slate-300">{selected.brain.wait>0 ? 'Stopped for '+(selected.brain.wait/TRAVEL_RATE).toFixed(1)+' s' : selected.speed<0?'Backing up':'Moving'} · {selected.brain.attempts} reverse attempts</p>}
+          </div>}
+          {world.blocked>0 && <p className="text-amber-200">Traffic stalled. Inspect a vehicle, change the signal or edit the layout.</p>}
+        </div>}
         {editing && (
           <div className="mt-4 space-y-3 border-t border-slate-700 pt-3">
             <div className="grid grid-cols-[1fr_1fr_64px] gap-2">
@@ -393,6 +466,11 @@ export function ScenarioWorkbench({ caseNumber, initialVehicles, resumeOnEdit, i
             )}
             {selected && (
               <div className="space-y-2">
+                {sandbox && selected.kind==='car' && !selected.parked && <label className="flex items-center justify-between text-xs">Driver style
+                  <select className={control} value={selected.profile||'Normal'} onChange={e=>changeDraft(draft.map(v=>v===selected?{...v,profile:e.target.value}:v))}>
+                    {Object.keys(profiles).map(name=><option key={name}>{name}</option>)}
+                  </select>
+                </label>}
                 {selected.kind === 'car' && <label className="flex items-center gap-2 text-xs">
                   <input type="checkbox" checked={Boolean(selected.parked)} onChange={event =>
                     changeDraft(draft.map(vehicle => vehicle.id === selected.id ? { ...vehicle, parked: event.target.checked } : vehicle))
@@ -417,8 +495,12 @@ export function ScenarioWorkbench({ caseNumber, initialVehicles, resumeOnEdit, i
         )}
         {message && <p role="status" className="mt-3 rounded border border-amber-400/40 bg-amber-400/10 p-2 text-xs text-amber-100">{message}</p>}
         {!editing && !!activity.length && <ul aria-label="Driver actions" className="mt-3 max-h-40 space-y-1 overflow-auto border-t border-slate-700 pt-2 text-xs">
-          {activity.map(({ id, status }) => <li className="flex justify-between gap-2" key={id}><span>{id}</span><span className="text-sky-300">{status}</span></li>)}
+          {activity.map(({ id, status }) => <li className="flex justify-between gap-2" key={id}>
+            {sandbox ? <button className="underline underline-offset-2" onClick={()=>setSelection(id)}>{id}</button> : <span>{id}</span>}
+            <span className="text-sky-300">{status}</span>
+          </li>)}
         </ul>}
+        </>}
       </section>
     </main>
   );

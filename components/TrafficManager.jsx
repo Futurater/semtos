@@ -1,3 +1,5 @@
+import { TrackedBody } from './ComputerVisionOverlay';
+import { TRAVEL_RATE } from '../components/motion.js';
 import React, { useRef, useState, useEffect, useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { useGLTF, TransformControls } from '@react-three/drei';
@@ -14,7 +16,7 @@ const JX_MAX =  3.5;  // East edge of N/S road
 const JZ_MIN = -9.5;  // South edge of E/W road
 const JZ_MAX =  9.5;  // North edge of E/W road
 
-export function TrafficManager({ selectedCase = 1, ambulancePosition, isPreempted, nGreen=false, sGreen=false, eGreen=false, wGreen=false, nYellow=false, sYellow=false, eYellow=false, wYellow=false, isFrozen, boundaryMode, externalVehiclesRef, case2, onCase2Change }) {
+export function TrafficManager({ manual, selectedCase = 1, ambulancePosition, isPreempted, nGreen=false, sGreen=false, eGreen=false, wGreen=false, nYellow=false, sYellow=false, eYellow=false, wYellow=false, isFrozen, boundaryMode, externalVehiclesRef, case2, onCase2Change }) {
   // ── ROAD BOUNDARIES (FOOTPATH PROTECTION) ──
   const [boundaries, setBoundaries] = useState(() => {
     if (typeof window !== 'undefined') {
@@ -52,8 +54,6 @@ export function TrafficManager({ selectedCase = 1, ambulancePosition, isPreempte
     { scene: car3.scene, yOffsetRot: 0       },
   ], [car1.scene, car2.scene, car3.scene]);
 
-  const frustumRef = useRef(new THREE.Frustum());
-  const projScreenMatrixRef = useRef(new THREE.Matrix4());
 
   const localVehiclesRef = useRef(null);
   const vehiclesRef = externalVehiclesRef || localVehiclesRef;
@@ -245,16 +245,16 @@ export function TrafficManager({ selectedCase = 1, ambulancePosition, isPreempte
 
   useFrame((state, delta) => {
     if (boundaryMode || isFrozen) return;
-    const dt = Math.min(delta, 0.05);
+    const dt = Math.min(delta, 0.05) * TRAVEL_RATE;
 
     if (case2) {
       const { phase, northStatus } = case2;
       const trafficPhase = `${case2.traffic?.index}/${case2.traffic?.stage}`;
       // Substep on slow frames so braking and clearance checks stay consistent.
-      let remaining = Math.min(delta, 0.5);
+      let remaining = Math.min(delta, 0.2);
       while (remaining > 0) {
         const step = Math.min(remaining, 0.05);
-        stepCase2(case2, step);
+        stepCase2(case2, step, manual);
         remaining -= step;
       }
       const changed = case2.phase !== phase || case2.northStatus !== northStatus ||
@@ -569,28 +569,16 @@ export function TrafficManager({ selectedCase = 1, ambulancePosition, isPreempte
         }
       }
     });
+  }, -1);
 
-
-
-    // Active camera Frustum & Distance Culling (render only what the user sees)
-    projScreenMatrixRef.current.multiplyMatrices(
-      state.camera.projectionMatrix,
-      state.camera.matrixWorldInverse
-    );
-    frustumRef.current.setFromProjectionMatrix(projScreenMatrixRef.current);
-    const camPos = state.camera.position;
-
+  // Apply transforms even while paused. Three culls the actual mesh bounds,
+  // so a car straddling the edge of the screen doesn't blink out.
+  useFrame(() => {
+    if (boundaryMode) return;
     vehiclesRef.current.forEach((veh, idx) => {
       const meshGroup = meshRefs.current[idx]?.current;
       const beaconMat = beaconRefs.current[idx]?.current;
       if (!meshGroup) return;
-
-      // 1. Frustum & Distance Culling: within 110 units AND inside camera frustum
-      const distToCam = camPos.distanceTo(veh.pos);
-      const isVisible = distToCam <= 110 && frustumRef.current.containsPoint(veh.pos);
-
-      meshGroup.visible = isVisible;
-      if (!isVisible) return; // Skip WebGL draw call completely
 
       const modelConfig = models[veh.modelIdx % models.length];
       meshGroup.position.copy(veh.pos);
@@ -608,7 +596,7 @@ export function TrafficManager({ selectedCase = 1, ambulancePosition, isPreempte
         beaconMat.visible = !case2 || veh.receivesBLE;
       }
     });
-  }, -1);
+  }, -0.75);
 
   // ── BOUNDARY MODE RENDER ───────────────────────────────────────────────────
   if (boundaryMode) {
@@ -728,22 +716,15 @@ export function TrafficManager({ selectedCase = 1, ambulancePosition, isPreempte
   return (
     <group>
       {vehiclesRef.current.map((veh, idx) => {
-        const modelConfig = models[veh.modelIdx % models.length];
-        let baseRot = 0;
-        if (veh.type === 'E') baseRot = Math.PI / 2;
-        if (veh.type === 'W') baseRot = -Math.PI / 2;
-        if (veh.type === 'S') baseRot = 0;
-        if (veh.type === 'N') baseRot = Math.PI;
-
         return (
           <group
             key={veh.id}
             ref={meshRefs.current[idx]}
-            position={veh.pos.toArray()}
-            rotation={[0, baseRot + modelConfig.yOffsetRot + veh.rotY, 0]}
           >
             <group scale={[0.6, 0.6, 0.6]}>
-              <primitive object={carVisuals[idx]} />
+              <TrackedBody name={'Car '+veh.id}>
+                <primitive object={carVisuals[idx]} />
+              </TrackedBody>
             </group>
             <mesh position={[0, 2.2, 0]}>
               <sphereGeometry args={[0.16, 12, 12]} />

@@ -1093,3 +1093,6 @@ export function stepScenario(vehicles, dt, policy = CORRIDOR_POLICY) {
     else driveVehicle(vehicle, vehicles, dt, policy);
   }
 }
+
+// Shared road geometry for the independent Case 4 planner.
+export { onRoad, intersects, footprint };

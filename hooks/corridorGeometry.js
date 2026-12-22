@@ -1,4 +1,5 @@
 // Street geometry © OpenStreetMap contributors, ODbL 1.0. See public/maps/NOTICE.txt.
+import { RESPONSE_MPS, ROAD_METRES_PER_UNIT } from '../components/motion.js';
 import paths from './corridor-paths.json';
 import lanes from './corridor-lanes.json';
 
@@ -35,39 +36,82 @@ function sample(name, progress, offset) {
   return { lngLat: offsetLngLatPerp(point, bearing, offset ?? laneCenter), bearing };
 }
 
-const circleIndex = paths.eastIn.findIndex(([lng]) => lng === 77.6018644);
-const circleFraction = routes.eastIn.distances[circleIndex] / routes.eastIn.length;
-function avenue(x, east, offset) {
-  if (east && x >= 0) return sample('eastOut', x / 150, offset);
-  if (east) {
-    const progress = x < -120 ? (x + 135) / 15 * circleFraction : circleFraction + (1 - circleFraction) * (x + 120) / 120;
-    return sample('eastIn', progress, offset);
-  }
-  if (x > 0) return sample('westIn', 1 - x / 150, offset);
-  return x >= -120 ? sample('westOut', -x / 120, offset) : sample('westExit', (-120 - x) / 15, offset);
+// Anchor both fleets at the junction. Stretching each short approach over
+// an entire map polyline made the apparent speed change at every junction.
+function street(inbound, outbound, coordinate, offset) {
+  const distance = coordinate * ROAD_METRES_PER_UNIT;
+  return distance < 0
+    ? sample(inbound, 1 + distance / routes[inbound].length, offset)
+    : sample(outbound, distance / routes[outbound].length, offset);
 }
-function crossStreet(z, north, offset) {
-  if (north) return z > 0 ? sample('brigadeIn', 1 - z / 90, offset) : sample('northOut', -z / 120, offset);
-  return z < 0 ? sample('southIn', 1 + z / 120, offset) : sample('brigadeOut', z / 90, offset);
+function avenue(x, east, offset = 0) {
+  return east ? street('eastIn', 'eastOut', x, offset) : street('westIn', 'westOut', -x, offset);
+}
+function crossStreet(z, north, offset = 0) {
+  // Ease the shared Brigade carriageway offset away across the junction.
+  const lateral = offset - 1.55 * Math.max(0, Math.min(1, z / 8));
+  return north ? street('brigadeIn', 'northOut', -z, lateral) : street('southIn', 'brigadeOut', z, lateral);
 }
 export function vehicleToRoadGeo(x = 0, z = 0, type = 'E', caseId = 1) {
   const eastWest = type === 'E' || type === 'W';
   // Lane spacing is simulated within each mapped carriageway. The Brigade approach is shared.
   const laneMidpoint = caseId === 3 ? 3 : 6;
   const lateral = eastWest ? laneMidpoint - Math.abs(z) : (2.2 - Math.abs(x)) * 0.95;
-  const offset = Math.max(-3, Math.min(3, lateral - (!eastWest && z > 0 ? 1.55 : 0)));
+  const offset = Math.max(-3, Math.min(3, lateral));
   return eastWest ? avenue(x, type === 'E', offset) : crossStreet(z, type === 'N', offset);
 }
 
+// Unit B turns before the gridlock. Keep the inner three streets intact
+// so each turn joins the next one at the exact same map point.
 const detour = [
-  ['westIn', 'x', 90, 47], ['northOut', 'z', -2.89, -60],
-  ['cubbon', 'x', 47, -87], ['central', 'z', -60, -2.89], ['westExit', 'x', -87, -135],
-];
+  ['westIn', 'x', 90, 47, 120], ['northOut', 'z', -2.89, -60],
+  ['cubbon', 'x', 47, -87], ['central', 'z', -60, -2.89], ['westExit', 'x', -87, -135, 96],
+].map(([road, axis, start, end, metres = routes[road].length], index) => ({
+  road, axis, start, end, metres, offset: index === 0 ? routes[road].length - metres : 0,
+}));
+
+const turnSpeed = 6, acceleration = 2;
+const turnDistance = (RESPONSE_MPS ** 2 - turnSpeed ** 2) / (2 * acceleration);
+const detourMetres = detour.reduce((total, leg) => total + leg.metres, 0);
+// Each corner has one braking and one acceleration segment.
+export const detourMetrics = {
+  distanceMetres: Math.round(detourMetres),
+  macroDetourDurationSec: Math.round(detourMetres / RESPONSE_MPS + 2 * (detour.length - 1) *
+    ((RESPONSE_MPS - turnSpeed) / acceleration - turnDistance / RESPONSE_MPS)),
+  cruiseKmh: Math.round(RESPONSE_MPS * 3.6),
+};
+
+// Spend elapsed time in road metres, carrying fractions of a tick across
+// corners. Both the main 3D scene and standalone web views use this integrator.
+export function advanceDetour(x, z, leg, seconds) {
+  const pose = { x, z, leg };
+  while (seconds > 0) {
+    const { axis, start, end, metres } = detour[pose.leg];
+    const progress = (pose[axis] - start) / (end - start);
+    const remaining = Math.max(0, (1 - progress) * metres);
+    const corner = Math.min(pose.leg ? progress * metres : Infinity,
+      pose.leg < detour.length - 1 ? remaining : Infinity);
+    const speed = Math.min(RESPONSE_MPS, Math.sqrt(turnSpeed ** 2 + 2 * acceleration * Math.max(0, corner)));
+    const dt = Math.min(seconds, 0.05);
+    if (speed * dt < remaining) {
+      pose[axis] += (end - start) * speed * dt / metres;
+      seconds -= dt;
+    } else {
+      pose[axis] = end;
+      if (pose.leg === detour.length - 1) break;
+      seconds -= remaining / speed;
+      pose.leg++;
+    }
+  }
+  return pose;
+}
+
 export function twinToRoadGeo(x = 0, z = 0, { ambId, wpIdx = 0 } = {}) {
-  if (ambId === 'AMB_A') return crossStreet(z, true, z > 0 ? -1.55 : undefined);
+  if (ambId === 'AMB_A') return crossStreet(z, true);
   if (ambId !== 'AMB_B') return avenue(x, true);
-  const [name, axis, start, end] = detour[Math.max(0, Math.min(4, wpIdx))];
-  return sample(name, ((axis === 'x' ? x : z) - start) / (end - start));
+  const {road, axis, start, end, offset, metres} = detour[Math.max(0, Math.min(4, wpIdx))];
+  const t = ((axis === 'x' ? x : z) - start) / (end - start);
+  return sample(road, (offset + t * metres) / routes[road].length, 0);
 }
 
 export const ROAD_NODES = {

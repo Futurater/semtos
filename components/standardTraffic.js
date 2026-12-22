@@ -1,7 +1,6 @@
 import { Vector3 } from 'three';
 
 export const NORMAL_TRAFFIC_SPEED = 7;
-export const CASE1_AMBULANCE_SPEED = 12;
 export const CASE1_AMBULANCE_START_X = -120;
 export const CASE1_AMBULANCE_LANE_Z = -6;
 export const CASE1_PREEMPTION_X = -85;

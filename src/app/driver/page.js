@@ -2,6 +2,8 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from 'react';
+import createApproachCheck from '../../../hooks/approach.cjs';
+import roads from '../../../hooks/corridor-paths.json';
 import OperationsHeader, { MapCredit } from '../../../components/OperationsHeader';
 import { streetStyle, addTrafficLayer } from '../../../components/corridorMap';
 import { Navigation, Crosshair, Volume2, VolumeX } from 'lucide-react';
@@ -25,6 +27,7 @@ if (typeof window !== 'undefined' && maplibregl.setWorkerUrl) {
 }
 
 // Commuter Phone Presets mapped to real road corridors
+const approach = createApproachCheck(roads);
 const DRIVER_PRESETS = [
   {
     id: 'BRIGADE_APPROACH',
@@ -202,7 +205,15 @@ export default function CivilianDriverPhoneHUD() {
   const [driverLiveLngLat, setDriverLiveLngLat] = useState(DRIVER_PRESETS[0].lngLat);
   const lastSpokenAlertRef = useRef(false);
 
-  const activePreset = DRIVER_PRESETS[presetIdx] || DRIVER_PRESETS[0];
+  const [choice,setChoice] = useState(null);
+  const fleet = state.isStandaloneFallback ? [] : state.vehicles || [];
+  const ids = fleet.map(v => v.id), directions = fleet.map(v => v.type);
+  const choices = [...new Set(directions)].map(direction =>
+    fleet[createApproachCheck.commuterIndex(state.selectedCase, ids, directions, direction)]);
+  const tracked = choices.find(v => choice?.scenario === state.selectedCase && v.id === choice.id) || choices.find(v => v.type === (state.selectedCase === 3 ? 'N' : 'E')) || choices[0];
+  const trackedId = useRef(null);
+  useEffect(() => { trackedId.current = tracked?.id ?? null; }, [tracked?.id]);
+  const activePreset = DRIVER_PRESETS[tracked ? 'NSEW'.indexOf(tracked.type) : presetIdx] || DRIVER_PRESETS[0];
   const stateRef = useRef(state);
   const presetRef = useRef(activePreset);
   const followMeRef = useRef(followMe);
@@ -230,22 +241,23 @@ export default function CivilianDriverPhoneHUD() {
   const leg = state.case3?.ambulanceB?.currentWaypointIdx ?? 0;
   const geoA = handoff?.east ?? twinToRoadGeo(posA?.x, posA?.z, { ambId: single ? 'AMB_1' : 'AMB_A' });
   const geoB = handoff?.north ?? (single ? null : twinToRoadGeo(posB?.x, posB?.z, { ambId: 'AMB_B', wpIdx: leg }));
-  const cubbon = state.selectedCase === 3 && activePreset.corridorId === 'CUBBON_ROAD';
-  const onAvenue = activePreset.corridorId === 'MG_ROAD';
-  const onBrigade = activePreset.corridorId === 'BRIGADE_ROAD';
-  const tracksSecond = cubbon || Boolean(handoff && onBrigade);
-  const sameCorridor = handoff ? onAvenue || onBrigade : single ? onAvenue : onBrigade || (cubbon && leg === 2);
-  const driver = animTargetsRef.current.driver;
-  const hasPassed = handoff ? (onBrigade ? posB?.z <= driver.z - 4 : posA?.x > driver.x + 5) :
-    single ? posA?.x > driver.x + 5 :
-    cubbon ? leg > 2 || (leg === 2 && posB?.x <= driver.x - 4) : posA?.z <= driver.z - 4;
-  const passedHere = running && (sameCorridor || cubbon) && hasPassed;
+  const cubbon = !tracked && state.selectedCase === 3 && activePreset.corridorId === 'CUBBON_ROAD';
+  const car = tracked?.lngLat ?? driverLiveLngLat;
+  const match = approach({
+    id: state.selectedCase, leg, car, direction: cubbon ? 'C' : activePreset.type,
+    units: geoB ? [geoA.lngLat, geoB.lngLat] : [geoA.lngLat],
+    active: running && Boolean(tracked || state.isStandaloneFallback),
+    paused: state['case'+state.selectedCase]?.isFrozen,
+  });
+  const tracksSecond = match?.index === 1;
+  const passedHere = match?.passed;
   const unitName = handoff ? (tracksSecond ? 'Northbound ambulance' : 'Eastbound ambulance') :
-    state.dispatch?.units?.[tracksSecond ? 1 : 0]?.vehicleId || (single ? 'Ambulance 108' : cubbon ? 'Unit B' : 'Unit A');
-  const distanceMeters = Math.round(haversineMeters(driverLiveLngLat, (tracksSecond ? geoB : geoA).lngLat));
-  const isEmergencyNear = Boolean(running && sameCorridor && !hasPassed && distanceMeters <= 260);
-  const subBanner = passedHere ? 'The unit has cleared your position. Resume when the signal permits.' :
-    sameCorridor ? unitName + ' is ' + distanceMeters + ' m behind you.' : 'The response unit is on another approach.';
+    state.dispatch?.units?.[tracksSecond ? 1 : 0]?.vehicleId || (single ? 'Ambulance 108' : tracksSecond ? 'Unit B' : 'Unit A');
+  const distanceMeters = Math.round(match?.distance ?? haversineMeters(car,geoA.lngLat));
+  const isEmergencyNear = Boolean(match?.warn);
+  const subBanner = isEmergencyNear ? unitName+' is '+distanceMeters+' m behind you.' :
+    passedHere ? 'The unit has cleared your position.' :
+    running ? 'Monitoring your direction of travel.' : 'Waiting for a dispatch.';
 
   const isEmergencyNearRef = useRef(isEmergencyNear);
   useEffect(() => { isEmergencyNearRef.current = isEmergencyNear; }, [isEmergencyNear]);
@@ -258,15 +270,16 @@ export default function CivilianDriverPhoneHUD() {
       try {
         window.speechSynthesis.cancel();
         const utter = new SpeechSynthesisUtterance(
-          `Emergency Alert! ${unitName} approaching ${distanceMeters} meters behind you. ${activePreset.yieldSide}.`
+          tracked ? `Simulation. ${unitName} is ${distanceMeters} meters away.` : `Emergency Alert! ${unitName} approaching ${distanceMeters} meters behind you. ${activePreset.yieldSide}.`
         );
         utter.rate = 1.05;
         window.speechSynthesis.speak(utter);
       } catch (_) {}
     } else if (!isEmergencyNear) {
+      if (lastSpokenAlertRef.current) window.speechSynthesis.cancel();
       lastSpokenAlertRef.current = false;
     }
-  }, [isEmergencyNear, distanceMeters, unitName, activePreset.yieldSide, voiceEnabled]);
+  }, [isEmergencyNear, distanceMeters, unitName, activePreset.yieldSide, voiceEnabled, tracked]);
 
   // ── Initialize 2D Google Map + 60fps Marker Animation Loop ──
   useEffect(() => {
@@ -303,26 +316,26 @@ export default function CivilianDriverPhoneHUD() {
         const el = document.createElement('div');
         el.className = 'junction-signal';
         el.title = sig.arm + ' approach';
-        const m = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat(sig.lngLat).addTo(map);
+        const m = new maplibregl.Marker({ element: el, anchor: 'center', subpixelPositioning: true }).setLngLat(sig.lngLat).addTo(map);
         signalMarkersRef.current[sig.arm] = { marker: m, el };
       });
 
       // Commuter Phone Marker ("YOU")
       const drvEl = createDriverCarElement();
-      driverMarkerRef.current = new maplibregl.Marker({ element: drvEl, anchor: 'center' })
+      driverMarkerRef.current = new maplibregl.Marker({ element: drvEl, anchor: 'center', subpixelPositioning: true })
         .setLngLat(initialCenter)
         .addTo(map);
 
       // Ambulance A Marker (Cyan/Red)
       const ambAEl = create2DAmbulanceElement('AMB-A', '#ef4444', '#450a0a');
-      ambMarkerARef.current = new maplibregl.Marker({ element: ambAEl, anchor: 'center' })
+      ambMarkerARef.current = new maplibregl.Marker({ element: ambAEl, anchor: 'center', subpixelPositioning: true })
         .setLngLat(ROAD_NODES.ANIL_KUMBLE)
         .addTo(map);
 
       // Ambulance B Marker (Amber - Case 03)
       const ambBEl = create2DAmbulanceElement('AMB-B', '#f59e0b', '#451a03');
       ambBEl.style.display = 'none';
-      ambMarkerBRef.current = new maplibregl.Marker({ element: ambBEl, anchor: 'center' })
+      ambMarkerBRef.current = new maplibregl.Marker({ element: ambBEl, anchor: 'center', subpixelPositioning: true })
         .setLngLat(ROAD_NODES.MG_CARIAPPA)
         .addTo(map);
       setMapReady(true);
@@ -392,7 +405,11 @@ export default function CivilianDriverPhoneHUD() {
         const sig = st.signals || {};
         const isFrozen = (st.selectedCase === 2 ? st.case2 : st.selectedCase === 1 ? st.case1 : st.case3)?.isFrozen;
 
-        if (!isFrozen) {
+        const liveCar = targets.cars.get(trackedId.current);
+        if (liveCar) {
+          drv.lngLat = liveCar.curLngLat;
+          drv.bearing = liveCar.curBearing;
+        } else if (!isFrozen && st.isStandaloneFallback) {
           const onCubbon = p.corridorId === 'CUBBON_ROAD';
           const isGreen = onCubbon || (
             p.type === 'N' ? Boolean(sig.nGreen) :
@@ -439,6 +456,7 @@ export default function CivilianDriverPhoneHUD() {
         }
 
         if (driverMarkerRef.current) {
+          driverMarkerRef.current.getElement().hidden = !liveCar && !st.isStandaloneFallback;
           driverMarkerRef.current.setLngLat(drv.lngLat);
           const el = driverMarkerRef.current.getElement();
           const rotor = el.querySelector('.car-rotor');
@@ -496,7 +514,7 @@ export default function CivilianDriverPhoneHUD() {
       if (!carMarkersRef.current.has(veh.id)) {
         const el = createCivilianCarElement();
         el.classList.add('civilian-marker');
-        const marker = new maplibregl.Marker({ element: el, anchor: 'center' })
+        const marker = new maplibregl.Marker({ element: el, anchor: 'center', subpixelPositioning: true })
           .setLngLat(veh.lngLat)
           .addTo(map);
         carMarkersRef.current.set(veh.id, {
@@ -594,9 +612,9 @@ export default function CivilianDriverPhoneHUD() {
     }
   }, [state, mapReady, geoA?.lngLat, geoA?.bearing, geoB?.lngLat, geoB?.bearing]);
 
-  const road = ['Brigade Road', 'Kamaraj Road', 'Mahatma Gandhi Road', 'Cubbon Road'][presetIdx];
+  const road = tracked ? ('EW'.includes(tracked.type) ? 'Mahatma Gandhi Road' : tracked.z > 0 ? 'Brigade Road' : 'Kamaraj Road') : ['Brigade Road', 'Kamaraj Road', 'Mahatma Gandhi Road', 'Cubbon Road'][presetIdx];
   const direction = { N: 'Northbound', S: 'Southbound', E: 'Eastbound', W: 'Westbound' }[activePreset.type];
-  const notice = isEmergencyNear ? 'Move to the curb' : passedHere ? 'Ambulance has passed' :
+  const notice = isEmergencyNear ? 'Ambulance behind you' : passedHere ? 'Ambulance has passed' :
     running ? 'Monitoring your lane' : 'Lane clear';
   const toggleCamera = () => {
     const next = !followMe;
@@ -624,10 +642,13 @@ export default function CivilianDriverPhoneHUD() {
           <div className="readings"><div><small>Traffic feed</small><strong><i className="status-dot"/>{state.isStandaloneFallback ? 'Standalone' : 'Twin live'}</strong></div>
             <div><small>Vehicles</small><strong>{state.vehicles?.length || 0}</strong></div>
             <div><small>Scenario</small><strong>0{state.selectedCase}</strong></div></div>
-          <label className="field">Commuter road<select aria-label="Commuter road" value={presetIdx}
+          {tracked ? <label className="field">Follow vehicle<select aria-label="Follow vehicle" value={tracked.id}
+            onChange={e=>{setChoice({scenario:state.selectedCase,id:Number(e.target.value)}); setFollowMe(true);}}>
+            {choices.map(v=><option key={v.id} value={v.id}>Car {v.id} · {{N:'Northbound',S:'Southbound',E:'Eastbound',W:'Westbound'}[v.type]}</option>)}
+          </select></label> : <label className="field">Commuter road<select aria-label="Commuter road" value={presetIdx}
             onChange={e => setPresetIdx(Number(e.target.value))}>
             {['Brigade Road · Northbound','Kamaraj Road · Southbound','M.G. Road · Eastbound','Cubbon Road · Westbound'].map((name,i) => <option key={name} value={i}>{name}</option>)}
-          </select></label>
+          </select></label>}
           <div className="action-row">
             <button className="icon-action" aria-label="Voice alerts" aria-pressed={voiceEnabled} onClick={() => setVoiceEnabled(!voiceEnabled)}>{voiceEnabled ? <Volume2 size={18}/> : <VolumeX size={18}/>}</button>
             <button

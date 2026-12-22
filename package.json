@@ -3,10 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "node server/dashboard.mjs dev",
     "build": "next build",
-    "start": "next start",
-    "lint": "next lint"
+    "start": "node server/dashboard.mjs start",
+    "lint": "next lint",
+    "relay": "node server/relay.mjs",
+    "apk": "bash android/build.sh",
+    "test": "node --test server/*.test.mjs",
+    "preview": "node server/preview.mjs",
+    "demo": "node server/demo.mjs"
   },
   "dependencies": {
     "@react-three/drei": "^9.122.0",

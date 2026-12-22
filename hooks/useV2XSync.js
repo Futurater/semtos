@@ -1,6 +1,7 @@
 // hooks/useV2XSync.js
 "use client";
 
+import { TRAVEL_RATE, RESPONSE_UNITS_PER_SECOND, HANDOFF_CRUISE as C2_AMB_CRUISE } from '../components/motion.js';
 import { useEffect, useRef, useState, useCallback } from 'react';
 
 const CHANNEL_NAME = 'SEMTOS_V2X_LIVE_BUS_V1';
@@ -26,7 +27,7 @@ function writeStoredDemoMode(enabled) {
 }
 
 export { ROAD_NODES, ORIGIN_LNG, ORIGIN_LAT, signalArms, offsetLngLatPerp, buildRoadTrafficLinesGeoJSON } from './corridorGeometry';
-import { twinToRoadGeo, vehicleToRoadGeo } from './corridorGeometry';
+import { detourMetrics, advanceDetour, twinToRoadGeo, vehicleToRoadGeo } from './corridorGeometry';
 export { twinToRoadGeo, vehicleToRoadGeo };
 
 export function haversineMeters([lon1, lat1], [lon2, lat2]) {
@@ -84,6 +85,10 @@ export function useV2XBroadcaster({
   serialLastByte,
   isSerialConnected,
   onRemoteCommand,
+  onLink,
+  override,
+  studioOpen,
+  approvedAt,
   dispatch,
   demoMode,
 }) {
@@ -92,7 +97,7 @@ export function useV2XBroadcaster({
 
   useEffect(() => {
     latest.current = {
-      selectedCase, case1Stream, case1Signal, case2, case2Frozen, readCase2Signals, case3, vehiclesRef, espIp,
+      approvedAt, studioOpen, override, selectedCase, case1Stream, case1Signal, case2, case2Frozen, readCase2Signals, case3, vehiclesRef, espIp,
       isWifiEnabled, lastWifiByteSent, serialLastByte, isSerialConnected, onRemoteCommand, dispatch, demoMode,
     };
   });
@@ -167,6 +172,7 @@ export function useV2XBroadcaster({
     if (typeof window === 'undefined') return;
 
     let tick = 0;
+    const publisher = window.crypto.randomUUID();
     let snapshotPending = false;
     const interval = setInterval(() => {
       const {
@@ -207,7 +213,7 @@ export function useV2XBroadcaster({
       const payload = {
         timestamp: Date.now(),
         selectedCase,
-        signals: selectedCase === 1 ? {
+        signals: latest.current.override || (selectedCase === 1 ? {
           phase: case1Signal?.phase || 'ALL_RED',
           signalPhase: case1Signal?.signalPhase || 'ALL_RED',
           nGreen: Boolean(case1Signal?.nGreen),
@@ -237,7 +243,7 @@ export function useV2XBroadcaster({
           wYellow: Boolean(case3?.signals?.wYellow),
           timeRemaining: case3?.signals?.timeRemaining ?? 15,
           isPreempted: Boolean(case3?.deadlockDetected && !case3?.trafficCycleActive),
-        },
+        }),
         vehicles,
         case2: handoff,
         dispatch: latest.current.dispatch ?? null,
@@ -268,12 +274,7 @@ export function useV2XBroadcaster({
             lngLat: c3GeoB.lngLat,
             bearing: c3GeoB.bearing,
           },
-          metrics: case3?.metrics || {
-            directJunctionDelaySec: 48,
-            macroDetourDurationSec: 18,
-            netTimeSavedSec: 30,
-            co2ReductionPct: 64,
-          },
+          metrics: case3?.metrics || detourMetrics,
         },
         hardware: {
           espIp: espIp || '192.168.4.1',
@@ -294,14 +295,18 @@ export function useV2XBroadcaster({
         fetch('/api/v2x', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ type: 'SNAPSHOT', payload }),
+          body: JSON.stringify({ type: 'SNAPSHOT', publisher, approvedAt: latest.current.approvedAt, studioOpen: latest.current.studioOpen, payload }),
           cache: 'no-store'
-        }).catch(() => {}).finally(() => { snapshotPending = false; });
+        })
+          .then(response => response.json())
+          .then(({phones, cloud, phoneRequest}) => onLink(phones, cloud, phoneRequest))
+          .catch(() => onLink(null, false))
+          .finally(() => { snapshotPending = false; });
       }
     }, 50);
 
     return () => clearInterval(interval);
-  }, []);
+  }, [onLink]);
 }
 
 export const useV2XPublisher = useV2XBroadcaster;
@@ -401,6 +406,7 @@ function createStandaloneVehicles(caseId) {
 }
 
 function stepStandaloneVehicles(cars, { caseId, dt, ambPos, isPreempted, nGreen, sGreen, eGreen, wGreen }) {
+  dt *= TRAVEL_RATE;
   const NORMAL_SPEED = 7.0;
   const lerp = (a, b, t) => a + (b - a) * Math.min(1, t);
 
@@ -543,7 +549,6 @@ const C2_NORTH_JUNCTION_LANE = 2.35;
 const C2_NORTH_QUEUE_RETURN = 40;
 const C2_EAST_DEST = 88;
 const C2_NORTH_DEST = -67;
-const C2_AMB_CRUISE = 10;
 const C2_CAR_CRUISE = 6;
 const C2_NORTH_CRAWL = 5;
 const C2_AMBULANCE = { length: 2.16, width: 0.79 };
@@ -719,7 +724,8 @@ function c2AdvanceNorth(sim, northHeld, dt) {
   north.rotation = rot;
 }
 
-function stepStandaloneCase2(sim, dt) {
+function stepStandaloneCase2(sim, seconds) {
+  const dt = seconds * TRAVEL_RATE;
   if (dt <= 0 || sim.phase === 'ready') return;
   const keepsJunction = (car) => {
     const { stop, clear } = C2_NORMAL_ROUTES[car.type];
@@ -773,7 +779,7 @@ function stepStandaloneCase2(sim, dt) {
       pos.x = spawn.x; pos.y = spawn.y; pos.z = spawn.z;
       car.rotY = 0;
     }
-    traffic.remaining -= dt;
+    traffic.remaining -= seconds;
     if (traffic.remaining <= 0) {
       if (traffic.stage === 'green') {
         traffic.stage = traffic.initial ? 'clearance' : 'yellow';
@@ -800,7 +806,7 @@ function stepStandaloneCase2(sim, dt) {
     const { axis, perpAxis, sign, pos } = car;
     const distance = (pos[axis] - amb[axis]) * sign;
     const reactionDist = eastbound ? C2_EAST_YIELD_RADIUS : car.yieldPlan.range;
-    const canStart = eastbound ? sim.phase === 'eastGreen' && !car.eastCommitted && pos.x < C2_EAST_CAR_STOP - 2 : northHeld;
+    const canStart = eastbound ? sim.phase === 'eastGreen' && !car.eastCommitted && pos.x <= C2_EAST_CAR_STOP : northHeld;
     const nearAmb = canStart && Math.hypot(distance, pos[perpAxis] - amb[perpAxis]) <= reactionDist;
     car.receivesBLE = nearAmb && distance >= -2;
     if (car.yieldProgress === 1) continue;
@@ -821,8 +827,10 @@ function stepStandaloneCase2(sim, dt) {
     const steering = car.type === 'N' ? c2NorthYaw(lateral, desiredSteering, C2_CAR) : desiredSteering;
     const ext = c2Footprint(car.type, steering);
     const [min, max] = c2RoadLimits(car.type);
+    // Even the last uncommitted car at the line can pull aside in place.
+    const forward = car.yieldOrigin[axis] + sign * advance * eased;
     const next = {
-      [axis]: car.yieldOrigin[axis] + sign * advance * eased,
+      [axis]: eastbound ? Math.min(C2_EAST_CAR_STOP, forward) : forward,
       [perpAxis]: c2Clamp(lateral, min + ext[perpAxis], max - ext[perpAxis]),
     };
     if (c2Overlaps(next, ext, amb, c2Footprint(car.type, eastbound ? 0 : north.rotation, C2_AMBULANCE), 0.11)) continue;
@@ -972,12 +980,7 @@ function createInitialStandaloneState() {
         waypointName: 'Awaiting Dispatch (M.G. Road East)',
         detourActive: false,
       },
-      metrics: {
-        directJunctionDelaySec: 48,
-        macroDetourDurationSec: 18,
-        netTimeSavedSec: 30,
-        co2ReductionPct: 64,
-      },
+      metrics: detourMetrics,
     },
     hardware: {
       espIp: '192.168.4.1',
@@ -1326,7 +1329,7 @@ export function useV2XReceiver() {
 
       if (s.selectedCase === 1) {
         if (s.running) {
-          s.c1X += 11 * dt;
+          s.c1X += RESPONSE_UNITS_PER_SECOND * dt;
           if (s.c1X > 150) {
             s.c1X = -120;
             s.running = false;
@@ -1350,24 +1353,13 @@ export function useV2XReceiver() {
         s.running = s.case2.phase !== 'ready' && s.case2.phase !== 'complete';
         emitStandaloneSnapshot(s, false, dt);
       } else {
-        const c3Step = 11 * dt;
+        const c3Step = RESPONSE_UNITS_PER_SECOND * dt;
         if (s.running && !s.c3NormalCycle) {
           s.c3ZA = Math.max(-120, s.c3ZA - c3Step);
-          if (s.c3Wp === 0) {
-            s.c3XB -= c3Step;
-            if (s.c3XB <= 47.0) { s.c3XB = 47.0; s.c3Wp = 1; }
-          } else if (s.c3Wp === 1) {
-            s.c3ZB -= c3Step;
-            if (s.c3ZB <= -60.0) { s.c3ZB = -60.0; s.c3Wp = 2; }
-          } else if (s.c3Wp === 2) {
-            s.c3XB -= c3Step;
-            if (s.c3XB <= -87.0) { s.c3XB = -87.0; s.c3Wp = 3; }
-          } else if (s.c3Wp === 3) {
-            s.c3ZB += c3Step;
-            if (s.c3ZB >= -2.89) { s.c3ZB = -2.89; s.c3Wp = 4; }
-          } else {
-            s.c3XB = Math.max(-135, s.c3XB - c3Step);
-          }
+          const next = advanceDetour(s.c3XB, s.c3ZB, s.c3Wp, dt);
+          s.c3XB = next.x;
+          s.c3ZB = next.z;
+          s.c3Wp = next.leg;
 
           if (s.c3ZA <= -40 && s.c3Wp === 4 && s.c3XB <= -135) {
             s.c3NormalCycle = true;

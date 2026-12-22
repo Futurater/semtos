@@ -230,7 +230,7 @@ export default function AmbulanceSatelliteCockpit() {
         const el = document.createElement('div');
         el.className = 'junction-signal';
         el.title = sig.arm + ' approach';
-        const marker = new maplibregl.Marker({ element: el, anchor: 'center' })
+        const marker = new maplibregl.Marker({ element: el, anchor: 'center', subpixelPositioning: true })
           .setLngLat(sig.lngLat)
           .addTo(map);
         signalMarkersRef.current[sig.arm] = { marker, el };
@@ -257,17 +257,17 @@ export default function AmbulanceSatelliteCockpit() {
 
       // ── Create 2D Top-Down Ambulance Markers ──
       const el1 = create2DAmbulanceElement('AMB-108 (M.G. ROAD)', '#22c55e', '#052e16');
-      amb1MarkerRef.current = new maplibregl.Marker({ element: el1, anchor: 'center' })
+      amb1MarkerRef.current = new maplibregl.Marker({ element: el1, anchor: 'center', subpixelPositioning: true })
         .setLngLat(ROAD_NODES.ANIL_KUMBLE)
         .addTo(map);
 
       const elA = create2DAmbulanceElement('AMB-A (BRIGADE RD)', '#3b82f6', '#172554');
-      ambAMarkerRef.current = new maplibregl.Marker({ element: elA, anchor: 'center' })
+      ambAMarkerRef.current = new maplibregl.Marker({ element: elA, anchor: 'center', subpixelPositioning: true })
         .setLngLat(ROAD_NODES.BRIGADE_RES)
         .addTo(map);
 
       const elB = create2DAmbulanceElement('AMB-B (REROUTE)', '#f59e0b', '#451a03');
-      ambBMarkerRef.current = new maplibregl.Marker({ element: elB, anchor: 'center' })
+      ambBMarkerRef.current = new maplibregl.Marker({ element: elB, anchor: 'center', subpixelPositioning: true })
         .setLngLat(ROAD_NODES.MG_CARIAPPA)
         .addTo(map);
 

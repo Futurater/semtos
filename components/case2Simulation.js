@@ -1,7 +1,7 @@
+import { TRAVEL_RATE, HANDOFF_CRUISE as AMBULANCE_CRUISE } from '../components/motion.js';
 import { MathUtils } from 'three';
 import {
   CASE1_AMBULANCE_LANE_Z,
-  CASE1_AMBULANCE_SPEED,
   CASE1_AMBULANCE_START_X,
   CASE1_PREEMPTION_X,
   createStandardTrafficQueue,
@@ -24,7 +24,6 @@ const NORTH_JUNCTION_LANE = 2.35;
 const NORTH_QUEUE_RETURN = 40;
 const EAST_DESTINATION = 88;
 const NORTH_DESTINATION = -67;
-const AMBULANCE_CRUISE = CASE1_AMBULANCE_SPEED - 2;
 const CIVILIAN_CRUISE = NORMAL_TRAFFIC_SPEED - 1;
 const NORTH_CRAWL_SPEED = 5;
 const AMBULANCE = { length: 2.16, width: 0.79 };
@@ -133,7 +132,7 @@ function updateYieldingCars({ cars, east, north, phase }, northHeld, dt) {
     const { axis, perpAxis, sign, pos } = car;
     const distance = (pos[axis] - ambulance[axis]) * sign;
     const reactionDistance = eastbound ? CASE2_EAST_YIELD_RADIUS : car.yieldPlan.range;
-    const canStart = eastbound ? phase === 'eastGreen' && !car.eastCommitted && pos.x < EAST_CAR_STOP - 2 : northHeld;
+    const canStart = eastbound ? phase === 'eastGreen' && !car.eastCommitted && pos.x <= EAST_CAR_STOP : northHeld;
     const nearAmbulance = canStart && Math.hypot(distance, pos[perpAxis] - ambulance[perpAxis]) <= reactionDistance;
     car.receivesBLE = nearAmbulance && distance >= -2;
     if (car.yieldProgress === 1) continue;
@@ -159,8 +158,10 @@ function updateYieldingCars({ cars, east, north, phase }, northHeld, dt) {
     const steering = car.type === 'N' ? northRoadYaw(lateral, desiredSteering, CAR) : desiredSteering;
     const extent = footprint(car.type, steering);
     const [min, max] = roadLimits(car.type);
+    // Even the last uncommitted car at the line can pull aside in place.
+    const forward = car.yieldOrigin[axis] + sign * advance * eased;
     const next = {
-      [axis]: car.yieldOrigin[axis] + sign * advance * eased,
+      [axis]: eastbound ? Math.min(EAST_CAR_STOP, forward) : forward,
       [perpAxis]: MathUtils.clamp(lateral, min + extent[perpAxis], max - extent[perpAxis]),
     };
     if (overlaps(next, extent, ambulance, footprint(car.type, eastbound ? 0 : north.rotation, AMBULANCE), .11)) continue;
@@ -307,7 +308,7 @@ function keepsJunction(car) {
   return (coordinate - stop) * car.sign > .001 && (coordinate - clear) * car.sign < 0;
 }
 
-function stepNormalTraffic(simulation, dt) {
+function stepNormalTraffic(simulation, dt, seconds, manual) {
   const { cars, east, north, traffic, phase } = simulation;
   const activeArm = NORMAL_ARMS[traffic.index];
   const ambulances = phase === 'complete' ? [] : [[east, 'E', 0], [north, 'N', north.rotation]];
@@ -321,7 +322,8 @@ function stepNormalTraffic(simulation, dt) {
     }
     const approachingFixture = (type === 'N' && pos.x < 2.2) || (type === 'S' && pos.x > -2.5);
     const extent = footprint(type, car.rotY);
-    const allowed = keepsJunction(car) || (traffic.stage === 'green' && activeArm === type && !approachingFixture);
+    const released = manual ? manual.toUpperCase() === type : traffic.stage === 'green' && activeArm === type;
+    const allowed = keepsJunction(car) || (released && !approachingFixture);
     const beyondStop = (pos[axis] - stop) * sign > .001;
     let limit = allowed || beyondStop ? exit : stop;
     for (const other of cars) {
@@ -344,7 +346,7 @@ function stepNormalTraffic(simulation, dt) {
     car.rotY = 0;
     setRoadHeight(pos, type);
   }
-  traffic.remaining -= dt;
+  traffic.remaining -= seconds;
   if (traffic.remaining > 0) return;
   if (traffic.stage === 'green') {
     traffic.stage = traffic.initial ? 'clearance' : 'yellow';
@@ -373,7 +375,9 @@ export function case2TrafficSignal(simulation) {
   };
 }
 
-export function stepCase2(simulation, dt) {
+export function stepCase2(simulation, seconds, manual) {
+  if (manual && !simulation.traffic) return;
+  const dt = seconds * TRAVEL_RATE;
   if (dt <= 0 || simulation.phase === 'ready') return;
   if (simulation.traffic) {
     if (simulation.phase !== 'complete') {
@@ -383,7 +387,7 @@ export function stepCase2(simulation, dt) {
       setRoadHeight(simulation.north, 'N', dt);
       if (simulation.north.z <= NORTH_DESTINATION && simulation.east.x >= EAST_DESTINATION) simulation.phase = 'complete';
     }
-    stepNormalTraffic(simulation, dt);
+    stepNormalTraffic(simulation, dt, seconds, manual);
     for (const car of simulation.cars) setRoadHeight(car.pos, car.type, dt);
     return;
   }

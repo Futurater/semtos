@@ -7,39 +7,47 @@ import { useTrafficSignal } from '../../hooks/useTrafficSignal';
 import { useCase3TrafficStream } from '../../hooks/useCase3TrafficStream';
 import { useHardwareSerial } from '../../hooks/useHardwareSerial';
 import { useHardwareWifi } from '../../hooks/useHardwareWifi';
+import { SignalDesk, TripSummary, useSignalDesk } from '../../components/SignalDesk';
 import CoordinationQueue from '../../components/CoordinationQueue';
 import OperationsHeader from '../../components/OperationsHeader';
-import { ArrowUpRight, Route, GitBranch, Timer, SlidersHorizontal, MapPin } from 'lucide-react';
+import { PanelRight, ArrowLeft, ArrowUpRight, Route, GitBranch, Timer, SlidersHorizontal, MapPin, Smartphone, Radio, Cable, Play, Ambulance } from 'lucide-react';
 import { Canvas3D } from '../../components/Canvas3D';
 import { case2TrafficSignal, createCase2Simulation, stepCase2 } from '../../components/case2Simulation';
+import { junctionLayout } from '../../components/case4';
 import { ScenarioWorkbench } from '../../components/ScenarioWorkbench';
 import { HEADINGS, prepareImportedScenario, scenarioVehicle } from '../../components/scenarioTraffic';
 
-function Case2HUD({ simulation, frozen, dispatch, toggleFreeze, onReset, onBackToMenu, onSwitchCase }) {
+function Case2HUD({ signals, simulation, frozen, dispatch, toggleFreeze, onReset }) {
   const { phase, northStatus } = simulation;
-  const { eGreen: eastGreen, nGreen: northGreen, eYellow, nYellow } = case2TrafficSignal(simulation);
+  const { eGreen: eastGreen, nGreen: northGreen, eYellow, nYellow } = signals;
   const active = phase !== 'ready' && phase !== 'complete';
   const eastStatus = {
     ready: 'Ready',
     approach: 'Approaching the junction',
-    eastGreen: 'Priority · green corridor',
+    eastGreen: eastGreen ? 'Priority · green corridor' : 'Signal held',
     eastClearance: 'Junction traffic clearing',
   }[phase] || 'Junction clear · hospital-bound';
 
   return (
     <section aria-label="Case 2 controls" className="twin-card twin-instrument text-xs">
-      <div className="instrument-nav">
-        <button onClick={onBackToMenu}>← Overview</button>
-        <button onClick={() => onSwitchCase(3)}>Switch case ↗</button>
-      </div>
       <div className="mb-3 flex items-center justify-between gap-2">
         <span className="font-bold text-blue-300">CASE 02 · DUAL AMBULANCE</span>
         {phase !== 'ready' && <button onClick={onReset} className="rounded bg-slate-800 px-2 py-1 text-slate-200">Reset</button>}
       </div>
+      <div className="mb-4 flex gap-2">
+        <button onClick={dispatch} disabled={active} className="instrument-dispatch !m-0 flex-1 rounded bg-blue-300 px-2 py-2 font-bold text-slate-950 disabled:bg-slate-800 disabled:text-slate-300">
+          {phase === 'ready' ? 'Run simulation [Enter]' : phase === 'complete' ? 'Run again [Enter]' : 'Simulation running'}
+        </button>
+        {active && (
+          <button onClick={toggleFreeze} className="rounded bg-slate-800 px-2 py-2 text-slate-100">
+            {frozen ? 'Resume [F]' : 'Pause [F]'}
+          </button>
+        )}
+      </div>
       <div aria-live="polite" className="space-y-3">
         {[
           { direction: 'Eastbound', green: eastGreen, yellow: eYellow, status: eastStatus },
-          { direction: 'Northbound', green: northGreen, yellow: nYellow, status: northStatus },
+          { direction: 'Northbound', green: northGreen, yellow: nYellow, status: signals.signalPhase === 'MANUAL' ? 'Sequence held' : northStatus },
         ].map(({ direction, green, yellow, status }) => (
           <div key={direction} className="border-t border-slate-700 pt-2">
             <div className="flex items-center justify-between font-bold text-slate-100">
@@ -51,25 +59,13 @@ function Case2HUD({ simulation, frozen, dispatch, toggleFreeze, onReset, onBackT
         ))}
       </div>
       {simulation.traffic && <p className="mt-2 text-emerald-300">Normal traffic cycle</p>}
-      <div className="mt-4 flex gap-2">
-        <button onClick={dispatch} disabled={active} className="flex-1 rounded bg-blue-300 px-2 py-2 font-bold text-slate-950 disabled:bg-slate-800 disabled:text-slate-300">
-          {phase === 'ready' ? 'Run simulation [Enter]' : phase === 'complete' ? 'Run again [Enter]' : 'Simulation running'}
-        </button>
-        {active && (
-          <button onClick={toggleFreeze} className="rounded bg-slate-800 px-2 py-2 text-slate-100">
-            {frozen ? 'Resume [F]' : 'Pause [F]'}
-          </button>
-        )}
-      </div>
     </section>
   );
 }
 
-function TwinPanel({ id, title, onBackToMenu, onSwitchCase, children }) {
+function TwinPanel({ id, title, children }) {
   return <aside className="twin-card twin-instrument">
-    <div className="instrument-nav"><button onClick={onBackToMenu}>← Overview</button>
-      <button onClick={() => onSwitchCase(id === 1 ? 2 : id === 2 ? 3 : 1)}>Switch case ↗</button></div>
-    <small>Simulation desk · Case 0{id}</small><h1>{title}</h1>{children}
+    <small>Scenarios · Case 0{id}</small><h1>{title}</h1>{children}
   </aside>;
 }
 
@@ -80,9 +76,9 @@ function ArmSignals({ signals }) {
   })}</div>;
 }
 
-function Case1SignalHUD({ signals, stream, start, dispatch, demoMode, onToggleDemo, onRunDemo, onResetDemo, onBackToMenu, onSwitchCase }) {
+function Case1SignalHUD({ signals, stream, start, dispatch, demoMode, onToggleDemo, onRunDemo, onResetDemo }) {
   const phase = signals.phase.replaceAll('_', ' ').toLowerCase();
-  return <TwinPanel id={1} title="Ambulance priority" onBackToMenu={onBackToMenu} onSwitchCase={onSwitchCase}>
+  return <TwinPanel id={1} title="Ambulance priority">
     <p className="instrument-note">M.G. Road · west approach</p>
     {demoMode ? (
       <div className="instrument-demo-controls">
@@ -115,10 +111,10 @@ function Case1SignalHUD({ signals, stream, start, dispatch, demoMode, onToggleDe
   </TwinPanel>;
 }
 
-function Case3TelemetryHUD({ case3, start, dispatch, demoMode, onToggleDemo, onRunDemo, onResetDemo, onBackToMenu, onSwitchCase }) {
+function Case3TelemetryHUD({ case3, start, dispatch, demoMode, onToggleDemo, onRunDemo, onResetDemo }) {
   const { ambulanceA, ambulanceB, trafficCycleActive, signals, metrics } = case3;
   const activeDispatch = case3.isSimulationRunning && !trafficCycleActive;
-  return <TwinPanel id={3} title="Dual response" onBackToMenu={onBackToMenu} onSwitchCase={onSwitchCase}>
+  return <TwinPanel id={3} title="Dual response">
     <p className="instrument-note">Brigade corridor · Cubbon detour</p>
     {demoMode ? (
       <div className="instrument-demo-controls">
@@ -151,9 +147,9 @@ function Case3TelemetryHUD({ case3, start, dispatch, demoMode, onToggleDemo, onR
         <p>{i ? unit.waypointName : 'Brigade Road · south approach'}</p>
         <small>X {unit.position.x.toFixed(1)}　Z {unit.position.z.toFixed(1)}{i ? '　Leg ' + (unit.currentWaypointIdx + 1) + ' / 5' : ''}</small>
       </section>)}
-    <details className="instrument-details"><summary>Detour comparison</summary>
-      {[['Direct junction delay', metrics.directJunctionDelaySec],['Detour duration', metrics.macroDetourDurationSec],['Clearance saved', metrics.netTimeSavedSec]].map(([label,value]) =>
-        <div className="instrument-stat" key={label}><span>{label}</span><strong>{value} s</strong></div>)}</details>
+    <details className="instrument-details"><summary>Unit B detour</summary>
+      {[['Route length', metrics.distanceMetres + ' m'],['Estimated duration', metrics.macroDetourDurationSec + ' s'],['Cruising speed', metrics.cruiseKmh + ' km/h']].map(([label,value]) =>
+        <div className="instrument-stat" key={label}><span>{label}</span><strong>{value}</strong></div>)}</details>
   </TwinPanel>;
 }
 
@@ -182,12 +178,14 @@ export default function Dashboard() {
     });
   }, []);
 
+  const manual = useRef(null);
+  const [activeReport, setActiveReport] = useState(null);
   // Case 1 Hooks
-  const case1Stream = useTrafficStream(started && selectedCase === 1 && !editor);
+  const case1Stream = useTrafficStream(started && selectedCase === 1 && !editor, manual);
   const case1Signal = useTrafficSignal();
 
   // Case 3 Hook
-  const case3 = useCase3TrafficStream(started && selectedCase === 3 && !editor);
+  const case3 = useCase3TrafficStream(started && selectedCase === 3 && !editor, manual);
   const [case2, setCase2] = useState(createCase2Simulation);
   const [case2Frozen, setCase2Frozen] = useState(false);
   const [, setCase2Revision] = useState(0);
@@ -278,11 +276,11 @@ export default function Dashboard() {
         lastStep = now;
         return;
       }
-      let remaining = Math.min(1.0, Math.max(0.05, (now - lastStep) / 1000));
+      let remaining = Math.min(0.2, Math.max(0, (now - lastStep) / 1000));
       lastStep = now;
       while (remaining > 0) {
         const step = Math.min(remaining, 0.05);
-        stepCase2(case2, step);
+        stepCase2(case2, step, manual.current);
         remaining -= step;
       }
       setCase2Revision(value => value + 1);
@@ -407,6 +405,13 @@ export default function Dashboard() {
     else case3.dispatchCase3();
   }, [case1Stream, case1Signal, case2.phase, case3, editor]);
 
+  const [phoneRequest, setPhoneRequest] = useState(null);
+  useEffect(() => {
+    if (!phoneRequest) return;
+    const timeout = setTimeout(() => setPhoneRequest(null), Math.max(0, phoneRequest.time + 30000 - Date.now()));
+    return () => clearTimeout(timeout);
+  }, [phoneRequest]);
+
   const handleRemoteCommand = useCallback((command, payload = {}) => {
     if (command === 'SET_DEMO_MODE') {
       updateDemoMode(Boolean(payload.enabled));
@@ -468,30 +473,37 @@ export default function Dashboard() {
     testPing,
   } = useHardwareWifi();
 
-  const [showHardwareMenu, setShowHardwareMenu] = useState(false);
-  const [showPhoneQrModal, setShowPhoneQrModal] = useState(false);
-  const [copiedLink, setCopiedLink] = useState(false);
-  const [networkInfo, setNetworkInfo] = useState({
-    ip: '',
-    driverUrl: '',
-    ambulanceUrl: '',
-  });
-
+  const [controlsOpen, setControlsOpen] = useState(true);
+  const [panel, setPanel] = useState('Simulation');
+  const [cameraHost, setCameraHost] = useState(null);
   useEffect(() => {
-    fetch('/api/network-ip')
-      .then(r => r.json())
-      .then(data => {
-        if (data?.ip) setNetworkInfo(data);
-      })
-      .catch(() => setNetworkInfo({
-        ip: window.location.hostname,
-        driverUrl: new URL('/driver', window.location.origin).href,
-        ambulanceUrl: new URL('/ambulance', window.location.origin).href,
-      }));
+    if (!started) {
+      setPanel('Simulation');
+      setControlsOpen(true);
+    }
+  }, [started]);
+  const [link, setLink] = useState({phones:null, cloud:false});
+  const lastRequest = useRef(0);
+  const onLink = useCallback((phones, cloud, request) => {
+    if (request && request.time > lastRequest.current) {
+      lastRequest.current = request.time;
+      setPhoneRequest(request);
+    }
+    setLink(old => old.phones === phones && old.cloud === cloud ? old : {phones,cloud});
   }, []);
+  const phoneLabel = link.phones == null ? 'Relay offline' :
+    link.phones + (link.phones === 1 ? ' phone' : ' phones');
+
+  const desk = useSignalDesk(started && !editor && !isSerialConnected && !isWifiEnabled,
+    selectedCase, selectedCase === 2 && !case2.traffic);
+  manual.current = desk.active;
 
   // Live 20Hz V2X Telemetry Broadcaster to /ambulance and /driver dashboards
   useV2XBroadcaster({
+    studioOpen: started,
+    approvedAt: activeReport?.time,
+    override: desk.override,
+    onLink,
     selectedCase: editor ? 4 : (!started && selectedCase === 4) ? 1 : selectedCase,
     case1Stream,
     case1Signal,
@@ -605,24 +617,53 @@ export default function Dashboard() {
     sendWifiCommand
   ]);
 
+  const busy = case1Stream.isSimulationRunning || (case3.isSimulationRunning && !case3.trafficCycleActive)
+    || !['ready','complete'].includes(case2.phase);
+  useEffect(() => { setPhoneRequest(null); }, [busy, selectedCase, editor]);
+  useEffect(() => {
+    if (!busy || !started) setActiveReport(null);
+  }, [busy, started, selectedCase]);
+  const phonePrompt = phoneRequest && !busy && !editor && phoneRequest.id === (!started && selectedCase === 4 ? 1 : selectedCase) && (
+    <div className="phone-request" role="status">
+      <span>Unit {phoneRequest.report?.unit ? 'B' : 'A'} · {phoneRequest.report?.condition || 'Unknown'} · {phoneRequest.report?.priority || 'Unspecified'} priority</span>
+      <button disabled={isSerialConnected || isWifiEnabled} onClick={() => {
+        setPhoneRequest(null);
+        setActiveReport(phoneRequest);
+        setControlsOpen(true);
+        setPanel('Signals');
+        updateDemoMode(true);
+        dispatchDemo(phoneRequest.id);
+      }}>{isSerialConnected || isWifiEnabled ? 'Disconnect hardware first' : 'Approve start'}</button>
+      <button onClick={() => setPhoneRequest(null)}>Dismiss</button>
+    </div>
+  );
+
   if (!started) {
     const cases = [
       { id: 1, icon: Route, title: 'Ambulance priority', description: 'Clear the M.G. Road approach for a single emergency vehicle.' },
-      { id: 2, icon: Timer, title: 'Dual-ambulance priority handoff', description: 'Clear the eastbound unit first, then release the northbound approach.' },
+      { id: 2, icon: Timer, title: 'Priority handoff', description: 'Clear the eastbound unit first, then release the northbound approach.' },
       { id: 3, icon: GitBranch, title: 'Dual ambulance response', description: 'Give one unit priority and route the second through Cubbon Road.' },
-      { id: 4, icon: SlidersHorizontal, title: 'Custom scenario builder', description: 'Place vehicles, choose their headings, and test how traffic yields.' },
+      { id: 4, icon: SlidersHorizontal, title: 'Traffic sandbox', description: 'Edit the junction, run traffic and inspect each driver’s decisions.' },
     ];
     return <main className="operations overview">
       <OperationsHeader/>
       <div className="overview-content">
+        {phonePrompt}
         <section className="atlas-hero"><div className="atlas-copy">
-          <span className="kicker"><span className="index-rule"/> Bengaluru, Karnataka</span>
-          <h1>Traffic <br/>operations<span>.</span></h1>
-          <p>Emergency response and signal control along the M.G. Road corridor.</p>
-          <a className="hero-link" href="/driver">Open commuter map <ArrowUpRight size={17}/></a>
+          <span className="kicker"><span className="index-rule"/> Bengaluru · M.G. Road</span>
+          <h1>Command centre</h1>
+          <p>Simulate an emergency response across the Bengaluru corridor.</p>
+          <button className="hero-link" onClick={() => { updateDemoMode(true); dispatchDemo(1); }}>
+            <Play size={16} fill="currentColor"/> Run priority demo
+          </button>
         </div><figure className="atlas-map"><img src="/maps/corridor-atlas.svg" alt="Corridor map linking Brigade junction, Kamaraj Road and Central Street"/>
           <figcaption><MapPin size={13}/> Central Bengaluru <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a></figcaption></figure></section>
-        <div className="overview-grid"><section className="scenarios"><div className="section-heading"><h2>Simulation desk</h2><span>3D digital twin</span></div>
+        <section className="connections" aria-label="System connections">
+          <div><Radio/><span>Telemetry<strong>{link.phones == null ? 'Connecting…' : link.cloud ? 'Cloud relay' : 'Local relay'}</strong></span></div>
+          <div><Smartphone/><span>Android app<strong>{phoneLabel}</strong></span></div>
+          <div><Cable/><span>Signal controller<strong>{isSerialConnected ? 'USB connected' : isWifiEnabled ? 'Wi-Fi enabled' : 'Simulation only'}</strong></span></div>
+        </section>
+        <div className="overview-grid"><section className="scenarios"><div className="section-heading"><h2>Scenarios</h2><span>Open in 3D</span></div>
           {cases.map(({ id, icon: Icon, title, description, pending }) => <button key={id} className="case-row" disabled={pending}
             onClick={() => {
               const layout = scenarioLayouts.current[id];
@@ -633,7 +674,7 @@ export default function Dashboard() {
             <i className="case-symbol"><Icon size={22}/></i><span className="case-info"><small>Case 0{id}</small><strong>{title}</strong><span>{description}</span></span>
             {pending ? <small>Planned</small> : <ArrowUpRight size={19}/>}
           </button>)}</section>
-          <section className="field-views"><div className="section-heading"><h2>Field views</h2></div>
+          <section className="field-views"><div className="section-heading"><h2>Dispatch &amp; monitoring</h2></div>
             <div className="overview-queue">
               <button
                 type="button"
@@ -642,7 +683,7 @@ export default function Dashboard() {
                 aria-pressed={demoMode}
                 onClick={() => updateDemoMode(v => !v)}
               >
-                Demo mode: {demoMode ? 'On · no hospital intake needed' : 'Off · uses hospital departures'}
+                {demoMode ? 'Demo mode · Switch to hospital queue' : 'Hospital queue · Switch to demo mode'}
               </button>
               {demoMode ? (
                 <div className="demo-grid">
@@ -653,7 +694,7 @@ export default function Dashboard() {
                       className="primary-action"
                       onClick={() => dispatchDemo(caseNum)}
                     >
-                      Run Case 0{caseNum}
+                      Run 0{caseNum}
                     </button>
                   ))}
                 </div>
@@ -663,6 +704,7 @@ export default function Dashboard() {
             </div>
             <a href="/driver"><span><small>For commuters</small><strong>Live traffic map</strong></span><ArrowUpRight size={19}/></a>
             <a href="/ambulance"><span><small>For response units</small><strong>Ambulance desk</strong></span><ArrowUpRight size={19}/></a>
+            <p className="connect-tip">{link.cloud ? 'Open the cloud build of SEMTOS to follow cases 01–03.' : 'Open SEMTOS on the same Wi-Fi to follow cases 01–03. Phones connect automatically.'}</p>
           </section></div>
       </div></main>;
   }
@@ -672,7 +714,7 @@ export default function Dashboard() {
       <ScenarioWorkbench
         key={selectedCase}
         caseNumber={selectedCase}
-        initialVehicles={editor?.vehicles || scenarioLayouts.current[selectedCase] || []}
+        initialVehicles={editor?.vehicles || scenarioLayouts.current[selectedCase] || (selectedCase === 4 ? junctionLayout() : [])}
         resumeOnEdit={editor?.resume ?? false}
         importAdjustments={editor?.adjusted ?? 0}
         onSave={vehicles => { scenarioLayouts.current[selectedCase] = vehicles; }}
@@ -683,12 +725,30 @@ export default function Dashboard() {
   }
 
   const case2Signals = case2TrafficSignal(case2);
-  const signals = selectedCase === 1 ? case1Signal : selectedCase === 2 ? case2Signals : case3.signals;
+  const automatic = selectedCase === 1 ? case1Signal : selectedCase === 2 ? case2Signals : case3.signals;
+  const signals = desk.override || automatic;
+  const summary = busy && activeReport?.id === selectedCase && activeReport.report && <TripSummary report={activeReport.report} scenario={selectedCase}
+    case1={case1Stream} case2={case2} case3={case3}/>;
 
   return (
-    <main className="twin-studio relative w-screen h-screen overflow-hidden bg-black text-slate-200 font-sans">
-      <div className="absolute inset-0 z-0">
+    <main className="twin-studio" data-expanded={controlsOpen}>
+      <header className="studio-bar">
+        <button onClick={backToOverview}><ArrowLeft size={15}/> Overview</button>
+        <select aria-label="Switch case" value={selectedCase} onChange={event => {
+          switchCase(Number(event.target.value));
+          setPanel('Simulation');
+        }}>
+          {[1, 2, 3].map(id => <option key={id} value={id}>Case 0{id}</option>)}
+        </select>
+        {phonePrompt || <span className="studio-link"><Smartphone size={14}/>{phoneLabel}</span>}
+        <button aria-expanded={controlsOpen} aria-controls="studio-controls" onClick={() => setControlsOpen(open => !open)}>
+          <PanelRight size={15}/>{controlsOpen ? 'Hide' : 'Show'}<span> controls</span>
+        </button>
+      </header>
+      <div className="twin-stage">
         <Canvas3D
+          manual={desk.active}
+          cameraHost={cameraHost}
           selectedCase={selectedCase}
           onEditScenario={beginEdit}
           vehiclesRef={vehiclesRef}
@@ -708,622 +768,88 @@ export default function Dashboard() {
         />
       </div>
 
-      {selectedCase === 3 && (case3.deadlockDetected || case3.trafficCycleActive) &&
-        <div role="status" className="twin-announcement">{case3.trafficCycleActive ?
-          'Both units delivered · Normal signal cycle resumed' : 'Junction conflict · Unit B diverted via Cubbon Road'}</div>}
-
-      {/* ── Top-Right Hardware Control Bar (Dual USB Serial & Wi-Fi V2I) ── */}
-      <div className="twin-toolbar" style={{
-        position: 'fixed',
-        top: 20,
-        right: 20,
-        zIndex: 120,
-        display: selectedCase === 2 ? 'none' : 'flex',
-        alignItems: 'center',
-        gap: 8,
-        fontFamily: 'monospace'
-      }}>
-        {/* Launch 2D Google Maps Ambulance Cockpit */}
-        <a
-          href="/ambulance"
-          target="_blank"
-          rel="noopener noreferrer"
-          style={{
-            background: 'rgba(2, 6, 23, 0.94)',
-            color: '#22c55e',
-            border: '1.5px solid #16a34a',
-            borderRadius: 8,
-            padding: '7px 12px',
-            fontSize: 11,
-            fontWeight: 800,
-            textDecoration: 'none',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            letterSpacing: 1,
-          }}
-        >
-          <span>🚑</span>
-          <span>Ambulance desk</span>
-        </a>
-
-        {/* Launch Commuter Phone Alert HUD (Scan QR) */}
-        <button
-          onClick={() => setShowPhoneQrModal(true)}
-          title="Open Commuter HUD on your Mobile Phone via QR Code"
-          style={{
-            background: 'rgba(2, 6, 23, 0.94)',
-            color: '#f59e0b',
-            border: '1.5px solid #d97706',
-            borderRadius: 8,
-            padding: '7px 12px',
-            fontSize: 11,
-            fontWeight: 800,
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            letterSpacing: 1,
-            boxShadow: '0 0 14px rgba(245, 158, 11, 0.35)',
-            transition: 'all 0.2s ease',
-          }}
-          onMouseEnter={e => {
-            e.currentTarget.style.background = 'rgba(245, 158, 11, 0.18)';
-            e.currentTarget.style.boxShadow = '0 0 20px rgba(245, 158, 11, 0.55)';
-          }}
-          onMouseLeave={e => {
-            e.currentTarget.style.background = 'rgba(2, 6, 23, 0.94)';
-            e.currentTarget.style.boxShadow = '0 0 14px rgba(245, 158, 11, 0.35)';
-          }}
-        >
-          <span>📱</span>
-          <span>Phone link</span>
-        </button>
-
-        {/* USB Serial Indicator / Button */}
-        {!isSerialConnected ? (
-          <button
-            onClick={connectESP32}
-            title="Connect USB Serial (Zero-Fail 115200 baud Fallback)"
-            style={{
-              background: 'rgba(2, 6, 23, 0.94)',
-              color: '#38bdf8',
-              border: '1.5px solid #0284c7',
-              borderRadius: 8,
-              padding: '7px 12px',
-              fontSize: 11,
-              fontWeight: 800,
-              cursor: 'pointer',
-              boxShadow: '0 0 14px rgba(2, 132, 199, 0.35)',
-              backdropFilter: 'blur(10px)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              letterSpacing: 1,
-              transition: 'all 0.2s ease',
-            }}
-            onMouseEnter={e => {
-              e.currentTarget.style.background = 'rgba(14, 165, 233, 0.18)';
-              e.currentTarget.style.boxShadow = '0 0 20px rgba(56, 189, 248, 0.55)';
-            }}
-            onMouseLeave={e => {
-              e.currentTarget.style.background = 'rgba(2, 6, 23, 0.94)';
-              e.currentTarget.style.boxShadow = '0 0 14px rgba(2, 132, 199, 0.35)';
-            }}
-          >
-            <span>🔌</span>
-            <span>USB serial</span>
-          </button>
-        ) : (
-          <div style={{
-            background: 'rgba(2, 6, 23, 0.94)',
-            border: `1.5px solid ${
-              serialLastByte === 'P' || serialLastByte === 'G'
-                ? '#22c55e'
-                : serialLastByte === 'Y'
-                ? '#facc15'
-                : '#ef4444'
-            }`,
-            borderRadius: 8,
-            padding: '6px 12px',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            boxShadow: `0 0 16px ${
-              serialLastByte === 'P' || serialLastByte === 'G'
-                ? 'rgba(34, 197, 94, 0.35)'
-                : serialLastByte === 'Y'
-                ? 'rgba(250, 204, 21, 0.35)'
-                : 'rgba(239, 68, 68, 0.35)'
-            }`,
-            backdropFilter: 'blur(10px)'
-          }}>
-            <div style={{
-              width: 9,
-              height: 9,
-              borderRadius: '50%',
-              background:
-                serialLastByte === 'P'
-                  ? '#10b981'
-                  : serialLastByte === 'G'
-                  ? '#22c55e'
-                  : serialLastByte === 'Y'
-                  ? '#facc15'
-                  : '#ef4444',
-              boxShadow: `0 0 10px ${
-                serialLastByte === 'P'
-                  ? '#10b981'
-                  : serialLastByte === 'G'
-                  ? '#22c55e'
-                  : serialLastByte === 'Y'
-                  ? '#facc15'
-                  : '#ef4444'
-              }`,
-              animation: serialLastByte === 'P' ? 'pulse 0.8s infinite' : 'none'
-            }} />
-            <span style={{ fontSize: 11, fontWeight: 800, color: '#f8fafc' }}>
-              ⚡ USB: <strong style={{ color: serialLastByte === 'P' ? '#10b981' : serialLastByte === 'G' ? '#22c55e' : serialLastByte === 'Y' ? '#facc15' : '#ef4444' }}>[{serialLastByte || 'R'}]</strong>
-            </span>
-            <button
-              onClick={disconnectESP32}
-              title="Disconnect USB"
-              style={{ background: 'transparent', border: 'none', color: '#64748b', fontSize: 11, cursor: 'pointer', padding: '0 2px' }}
-            >
-              ✕
-            </button>
-          </div>
-        )}
-
-        {/* Wi-Fi V2I HTTP Indicator / Button */}
-        {!isWifiEnabled ? (
-          <button
-            onClick={() => toggleWifi(true)}
-            title="Enable Wireless V2I (HTTP fetch to ESP32 IP)"
-            style={{
-              background: 'rgba(2, 6, 23, 0.94)',
-              color: '#a855f7',
-              border: '1.5px solid #9333ea',
-              borderRadius: 8,
-              padding: '7px 12px',
-              fontSize: 11,
-              fontWeight: 800,
-              cursor: 'pointer',
-              boxShadow: '0 0 14px rgba(168, 85, 247, 0.3)',
-              backdropFilter: 'blur(10px)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              letterSpacing: 1,
-              transition: 'all 0.2s ease',
-            }}
-            onMouseEnter={e => {
-              e.currentTarget.style.background = 'rgba(168, 85, 247, 0.18)';
-              e.currentTarget.style.boxShadow = '0 0 20px rgba(168, 85, 247, 0.55)';
-            }}
-            onMouseLeave={e => {
-              e.currentTarget.style.background = 'rgba(2, 6, 23, 0.94)';
-              e.currentTarget.style.boxShadow = '0 0 14px rgba(168, 85, 247, 0.3)';
-            }}
-          >
-            <span>📶</span>
-            <span>WI-FI V2I</span>
-          </button>
-        ) : (
-          <div style={{
-            background: 'rgba(2, 6, 23, 0.94)',
-            border: `1.5px solid ${wifiStatus === 'ERROR' ? '#ef4444' : '#a855f7'}`,
-            borderRadius: 8,
-            padding: '6px 12px',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            boxShadow: `0 0 16px ${wifiStatus === 'ERROR' ? 'rgba(239, 68, 68, 0.35)' : 'rgba(168, 85, 247, 0.35)'}`,
-            backdropFilter: 'blur(10px)'
-          }}>
-            <div style={{
-              width: 9,
-              height: 9,
-              borderRadius: '50%',
-              background: wifiStatus === 'ERROR' ? '#ef4444' : (lastWifiByteSent === 'P' ? '#10b981' : lastWifiByteSent === 'G' ? '#22c55e' : lastWifiByteSent === 'Y' ? '#facc15' : '#ef4444'),
-              boxShadow: `0 0 10px ${wifiStatus === 'ERROR' ? '#ef4444' : '#a855f7'}`
-            }} />
-            <span style={{ fontSize: 11, fontWeight: 800, color: '#f8fafc' }}>
-              📶 V2I ({espIp}): <strong style={{ color: '#c084fc' }}>[{lastWifiByteSent || 'R'}]</strong>
-            </span>
-            <button
-              onClick={() => toggleWifi(false)}
-              title="Disable Wi-Fi Actuation"
-              style={{ background: 'transparent', border: 'none', color: '#64748b', fontSize: 11, cursor: 'pointer', padding: '0 2px' }}
-            >
-              ✕
-            </button>
-          </div>
-        )}
-
-        {/* Settings Gear (Open Drawer / IP Config) */}
-        <button
-          onClick={() => setShowHardwareMenu(prev => !prev)}
-          title="Hardware Actuation Settings & Manual Test"
-          style={{
-            background: showHardwareMenu ? '#334155' : 'rgba(2, 6, 23, 0.94)',
-            color: '#94a3b8',
-            border: '1.5px solid #475569',
-            borderRadius: 8,
-            padding: '7px 10px',
-            fontSize: 12,
-            fontWeight: 800,
-            cursor: 'pointer',
-            backdropFilter: 'blur(10px)',
-            transition: 'all 0.2s ease',
-          }}
-        >
-          ⚙️
-        </button>
-
-        {/* ── EXPANDABLE HARDWARE CONFIGURATION CARD ── */}
-        {showHardwareMenu && (
-          <div className="hardware-panel" style={{
-            position: 'absolute',
-            top: 48,
-            right: 0,
-            width: 320,
-            background: 'rgba(2, 6, 23, 0.98)',
-            border: '1.5px solid #334155',
-            borderRadius: 12,
-            padding: '14px 16px',
-            boxShadow: '0 12px 32px rgba(0,0,0,0.8), 0 0 24px rgba(56, 189, 248, 0.2)',
-            backdropFilter: 'blur(16px)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 12,
-            zIndex: 130
-          }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #334155', paddingBottom: 6 }}>
-              <span style={{ fontSize: 11, fontWeight: 900, color: '#38bdf8', letterSpacing: 1.2 }}>
-                HARDWARE ACTUATION CONFIG
-              </span>
-              <button
-                onClick={() => setShowHardwareMenu(false)}
-                style={{ background: 'transparent', border: 'none', color: '#64748b', cursor: 'pointer', fontSize: 12, fontWeight: 700 }}
-              >
-                ✕
-              </button>
-            </div>
-
-            {/* Wi-Fi V2I IP Settings */}
+      <aside id="studio-controls" hidden={!controlsOpen} aria-label="Simulation controls">
+        <div className="studio-tabs">
+          {['Simulation', 'Signals', 'Camera', 'Devices'].map(name =>
+            <button key={name} aria-pressed={panel === name} onClick={() => setPanel(name)}>{name}</button>
+          )}
+        </div>
+        <div className="studio-content" hidden={panel !== 'Signals'}>
+          {summary}
+          <SignalDesk desk={desk} signals={signals}/>
+        </div>
+        <div className="studio-content" ref={setCameraHost} hidden={panel !== 'Camera'}/>
+        <div className="studio-content" hidden={panel !== 'Devices'}>
+          <div className="studio-tools">
+            <small>Phone views · {phoneLabel}</small>
             <div>
-              <div style={{ fontSize: 10, color: '#94a3b8', fontWeight: 700, marginBottom: 5, display: 'flex', justifyContent: 'space-between' }}>
-                <span>📶 ESP32 WI-FI IP (HOTSPOT / SOFTAP):</span>
-                {wifiStatus === 'LINKED' && (
-                  <span style={{ color: '#22c55e', fontWeight: 800 }}>ONLINE ({lastResponseTime || 12}ms)</span>
-                )}
-                {wifiStatus === 'CONNECTING' && (
-                  <span style={{ color: '#facc15', fontWeight: 800 }}>TESTING...</span>
-                )}
-                {wifiStatus === 'ERROR' && (
-                  <span style={{ color: '#ef4444', fontWeight: 800 }}>OFFLINE</span>
-                )}
-              </div>
-              <div style={{ display: 'flex', gap: 6 }}>
-                <input
-                  type="text"
-                  value={tempIp}
-                  onChange={e => setTempIp(e.target.value)}
-                  placeholder="e.g. 192.168.4.1"
-                  style={{
-                    flex: 1,
-                    background: '#0f172a',
-                    border: `1px solid ${wifiStatus === 'ERROR' ? '#ef4444' : wifiStatus === 'LINKED' ? '#22c55e' : '#475569'}`,
-                    borderRadius: 6,
-                    padding: '6px 8px',
-                    color: '#f8fafc',
-                    fontSize: 11,
-                    fontFamily: 'monospace'
-                  }}
-                  onKeyDown={e => {
-                    if (e.key === 'Enter') {
-                      saveAndLink(tempIp, 'R');
-                    }
-                  }}
-                />
-                <button
-                  onClick={() => saveAndLink(tempIp, 'R')}
-                  disabled={isWifiConnecting}
-                  style={{
-                    background: isWifiConnecting
-                      ? '#475569'
-                      : wifiLinkSuccess
-                      ? '#059669'
-                      : wifiStatus === 'ERROR'
-                      ? '#b91c1c'
-                      : '#9333ea',
-                    color: '#fff',
-                    border: 'none',
-                    borderRadius: 6,
-                    padding: '6px 12px',
-                    fontSize: 10,
-                    fontWeight: 800,
-                    cursor: isWifiConnecting ? 'wait' : 'pointer',
-                    boxShadow: isWifiConnecting ? 'none' : '0 0 10px rgba(147, 51, 234, 0.4)',
-                    transition: 'all 0.2s ease',
-                    whiteSpace: 'nowrap'
-                  }}
-                >
-                  {isWifiConnecting ? '⏳ TESTING...' : wifiLinkSuccess ? '✅ LINKED!' : 'SAVE & LINK'}
-                </button>
-              </div>
-
-              {/* Endpoint Target info */}
-              <div style={{ fontSize: 9, color: '#64748b', marginTop: 4, display: 'flex', justifyContent: 'space-between' }}>
-                <span>Target: <code>http://{espIp}/signal?cmd=...</code></span>
-                <span>Port: <strong>80 (HTTP)</strong></span>
-              </div>
-
-              {/* Success Notification */}
-              {wifiLinkSuccess && (
-                <div style={{ marginTop: 6, padding: '6px 8px', background: 'rgba(34, 197, 94, 0.15)', border: '1px solid #22c55e', borderRadius: 6, fontSize: 10, color: '#4ade80' }}>
-                  ✅ <strong>Handshake Confirmed:</strong> ESP32 responded on <code>http://{espIp}</code>!
-                </div>
-              )}
-
-              {/* Diagnostic Error Banner */}
-              {wifiStatus === 'ERROR' && wifiLastError && (
-                <div style={{
-                  marginTop: 8,
-                  padding: '8px 10px',
-                  background: 'rgba(239, 68, 68, 0.12)',
-                  border: '1px solid rgba(239, 68, 68, 0.6)',
-                  borderRadius: 6,
-                  fontSize: 10,
-                  color: '#fca5a5'
-                }}>
-                  <div style={{ fontWeight: 800, color: '#f87171', marginBottom: 3, display: 'flex', alignItems: 'center', gap: 4 }}>
-                    <span>⚠️</span>
-                    <span>CANNOT REACH ESP32 AT {espIp}</span>
-                  </div>
-                  <div style={{ fontSize: 9, color: '#cbd5e1', lineHeight: 1.4, marginBottom: 6 }}>
-                    {wifiLastError}
-                  </div>
-                  <div style={{ borderTop: '1px solid rgba(239, 68, 68, 0.3)', paddingTop: 5, fontSize: 9, color: '#e2e8f0' }}>
-                    <strong>Verify checklist:</strong>
-                    <ul style={{ paddingLeft: 14, margin: '3px 0 0 0', lineHeight: 1.4 }}>
-                      <li>Ensure ESP32 is flashed with <code>firmware/esp32_traffic_light.ino</code>.</li>
-                      <li>Check Arduino Serial Monitor for the actual IP assigned by your hotspot.</li>
-                      <li>Ensure this laptop & ESP32 are on the <strong>same</strong> Wi-Fi/Hotspot.</li>
-                      <li><strong>Presentation fallback:</strong> Click <strong>[🔌 USB SERIAL]</strong> for instant wired control without Wi-Fi!</li>
-                    </ul>
-                  </div>
-                </div>
-              )}
+              <a href="/ambulance" target="_blank" rel="noopener noreferrer"><Ambulance size={15}/> Ambulance ↗</a>
+              <a href="/driver" target="_blank" rel="noopener noreferrer"><Smartphone size={15}/> Commuter ↗</a>
             </div>
-
-            {/* Quick Test Triggers */}
-            <div style={{ borderTop: '1px solid #334155', paddingTop: 8 }}>
-              <div style={{ fontSize: 10, color: '#94a3b8', fontWeight: 700, marginBottom: 6 }}>
-                MANUAL HARDWARE OVERRIDE (TEST LEDS):
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                <button
-                  onClick={() => { sendByteCommand('P'); testPing('P', tempIp); }}
-                  style={{ background: '#059669', color: '#fff', border: 'none', borderRadius: 6, padding: '6px', fontSize: 10, fontWeight: 800, cursor: 'pointer' }}
-                >
-                  {"🟢 TEST 'P' (PREEMPTION)"}
-                </button>
-                <button
-                  onClick={() => { sendByteCommand('G'); testPing('G', tempIp); }}
-                  style={{ background: '#16a34a', color: '#fff', border: 'none', borderRadius: 6, padding: '6px', fontSize: 10, fontWeight: 800, cursor: 'pointer' }}
-                >
-                  {"🟢 TEST 'G' (GREEN)"}
-                </button>
-                <button
-                  onClick={() => { sendByteCommand('Y'); testPing('Y', tempIp); }}
-                  style={{ background: '#ca8a04', color: '#000', border: 'none', borderRadius: 6, padding: '6px', fontSize: 10, fontWeight: 800, cursor: 'pointer' }}
-                >
-                  {"🟡 TEST 'Y' (YELLOW)"}
-                </button>
-                <button
-                  onClick={() => { sendByteCommand('R'); testPing('R', tempIp); }}
-                  style={{ background: '#dc2626', color: '#fff', border: 'none', borderRadius: 6, padding: '6px', fontSize: 10, fontWeight: 800, cursor: 'pointer' }}
-                >
-                  {"🔴 TEST 'R' (RED)"}
-                </button>
-              </div>
-            </div>
-
-            {/* Recommendation note */}
-            <div style={{ borderTop: '1px solid #334155', paddingTop: 6, fontSize: 9, color: '#64748b', lineHeight: 1.4 }}>
-              💡 <strong>Presentation Tip:</strong> Both USB and Wi-Fi run concurrently. You can demo Wi-Fi V2I wirelessly via phone hotspot, with USB Serial connected as a fail-safe.
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Primary HUD depending on selected case */}
-      {selectedCase === 1 ? (
-        <Case1SignalHUD
-          signals={case1Signal}
-          stream={case1Stream}
-          dispatch={dispatch}
-          start={startDispatch}
-          demoMode={demoMode}
-          onToggleDemo={updateDemoMode}
-          onRunDemo={() => dispatchDemo(1)}
-          onResetDemo={() => resetDemo(1)}
-          onBackToMenu={backToOverview}
-          onSwitchCase={switchCase}
-        />
-      ) : selectedCase === 2 ? (
-        <Case2HUD
-          simulation={case2}
-          frozen={case2Frozen}
-          dispatch={dispatchCase2}
-          toggleFreeze={toggleCase2Freeze}
-          onReset={resetCase2}
-          onBackToMenu={backToOverview}
-          onSwitchCase={switchCase}
-        />
-      ) : (
-        <Case3TelemetryHUD
-          case3={case3}
-          start={startDispatch}
-          dispatch={dispatch?.caseId === 3 ? dispatch : null}
-          demoMode={demoMode}
-          onToggleDemo={updateDemoMode}
-          onRunDemo={() => dispatchDemo(3)}
-          onResetDemo={() => resetDemo(3)}
-          onBackToMenu={backToOverview}
-          onSwitchCase={switchCase}
-        />
-      )}
-      {/* ── MOBILE PHONE QR CODE MODAL ── */}
-      {showPhoneQrModal && (
-        <div style={{
-          position: 'fixed',
-          inset: 0,
-          background: 'rgba(2, 6, 23, 0.85)',
-          backdropFilter: 'blur(8px)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: 200,
-          fontFamily: 'monospace'
-        }}
-        onClick={() => setShowPhoneQrModal(false)}
-        >
-          <div role="dialog" aria-label="Open commuter map on your phone" className="phone-dialog" style={{
-            background: 'rgba(15, 23, 42, 0.96)',
-            border: '1.5px solid #f59e0b',
-            borderRadius: 16,
-            padding: '24px 28px',
-            maxWidth: 420,
-            width: '90%',
-            boxShadow: '0 0 40px rgba(245, 158, 11, 0.4)',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            textAlign: 'center',
-            gap: 14,
-            position: 'relative'
-          }}
-          onClick={e => e.stopPropagation()}
-          >
-            <button
-              onClick={() => setShowPhoneQrModal(false)}
-              style={{
-                position: 'absolute',
-                top: 14,
-                right: 16,
-                background: 'transparent',
-                border: 'none',
-                color: '#94a3b8',
-                fontSize: 16,
-                fontWeight: 700,
-                cursor: 'pointer'
-              }}
-            >
-              ✕
+            <small>Signal controller</small>
+            <button aria-pressed={isSerialConnected} onClick={isSerialConnected ? disconnectESP32 : connectESP32}>
+              <Cable size={15}/>{isSerialConnected ? 'Disconnect USB · ' + (serialLastByte || 'Ready') : 'Connect USB serial'}
             </button>
-
-            <div style={{ fontSize: 11, color: '#f59e0b', fontWeight: 800, letterSpacing: 2 }}>
-              COMMUTER MAP
-            </div>
-            <div style={{ fontSize: 16, fontWeight: 900, color: '#f8fafc' }}>
-              Open on your phone
-            </div>
-
-            {/* QR Code Canvas/Image */}
-            <div style={{
-              background: '#fff',
-              padding: 12,
-              borderRadius: 12,
-              boxShadow: '0 4px 20px rgba(0,0,0,0.5)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center'
-            }}>
-              <img
-                src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&color=0-0-0&bgcolor=255-255-255&data=${encodeURIComponent(networkInfo.driverUrl)}`}
-                alt="Scan to open on phone"
-                width={190}
-                height={190}
-                style={{ display: 'block', borderRadius: 4 }}
-              />
-            </div>
-
-            {/* Direct URL Box */}
-            <div style={{ width: '100%', background: '#020617', border: '1px solid #334155', borderRadius: 8, padding: '8px 10px' }}>
-              <div style={{ fontSize: 9, color: '#64748b', marginBottom: 2 }}>OR ENTER THIS URL ON YOUR PHONE BROWSER:</div>
-              <div style={{ fontSize: 13, fontWeight: 900, color: '#38bdf8', wordBreak: 'break-all' }}>
-                {networkInfo.driverUrl}
-              </div>
-            </div>
-
-            {/* Buttons */}
-            <div style={{ display: 'flex', gap: 8, width: '100%' }}>
-              <button
-                onClick={() => {
-                  if (navigator.clipboard?.writeText) {
-                    navigator.clipboard.writeText(networkInfo.driverUrl).catch(() => {});
-                  } else {
-                    const input = document.createElement('textarea');
-                    input.value = networkInfo.driverUrl;
-                    input.style.position = 'fixed';
-                    input.style.opacity = '0';
-                    document.body.appendChild(input);
-                    input.select();
-                    document.execCommand('copy');
-                    document.body.removeChild(input);
-                  }
-                  setCopiedLink(true);
-                  setTimeout(() => setCopiedLink(false), 2000);
-                }}
-                style={{
-                  flex: 1,
-                  background: copiedLink ? '#16a34a' : '#1e293b',
-                  color: '#fff',
-                  border: '1px solid #475569',
-                  borderRadius: 8,
-                  padding: '8px 0',
-                  fontSize: 11,
-                  fontWeight: 800,
-                  cursor: 'pointer'
-                }}
-              >
-                {copiedLink ? '✅ COPIED!' : '📋 COPY LINK'}
-              </button>
-              <a
-                href={networkInfo.driverUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{
-                  flex: 1,
-                  background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)',
-                  color: '#000',
-                  border: 'none',
-                  borderRadius: 8,
-                  padding: '8px 0',
-                  fontSize: 11,
-                  fontWeight: 900,
-                  textDecoration: 'none',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center'
-                }}
-              >
-                ↗ OPEN IN TAB
-              </a>
-            </div>
-
-            {/* Checklist */}
-            <div style={{ fontSize: 10, color: '#94a3b8', lineHeight: 1.5, textAlign: 'left', width: '100%', background: 'rgba(30, 41, 59, 0.4)', padding: '8px 12px', borderRadius: 8 }}>
-              <div><strong>⚡ Quick Setup:</strong></div>
-              <div>1. Connect your phone to the <strong>same Wi-Fi or Mobile Hotspot</strong>.</div>
-              <div>2. Point your phone camera at the QR code above.</div>
-              <div>3. Dispatch ambulance on the laptop to trigger live siren & yield alerts!</div>
+            <button aria-pressed={isWifiEnabled} onClick={() => toggleWifi(!isWifiEnabled)}>
+              <Radio size={15}/>{isWifiEnabled ? 'Disable Wi-Fi' : 'Enable Wi-Fi'} · {wifiStatus}
+            </button>
+            {isWifiEnabled && <p>Last command {lastWifiByteSent || '—'} · {lastResponseTime ?? '—'} ms</p>}
+            <label htmlFor="studio-ip">ESP32 IP address</label>
+            <form onSubmit={event => { event.preventDefault(); saveAndLink(tempIp, 'R'); }}>
+              <input id="studio-ip" value={tempIp} onChange={event => setTempIp(event.target.value)} placeholder="192.168.4.1"/>
+              <button disabled={isWifiConnecting}>{isWifiConnecting ? 'Testing…' : 'Save & link'}</button>
+            </form>
+            <p>Target · http://{espIp}/signal</p>
+            {wifiLinkSuccess && <p role="status">ESP32 connected</p>}
+            {wifiStatus === 'ERROR' && wifiLastError && <p role="alert">{wifiLastError} Check the IP address and shared Wi-Fi network, or connect via USB.</p>}
+            <small>Manual signal test</small>
+            <div className="signal-tests">
+              {Object.entries({ P: 'Priority', G: 'Green', Y: 'Yellow', R: 'Red' }).map(([byte, label]) =>
+                <button key={byte} onClick={() => { sendByteCommand(byte); testPing(byte, tempIp); }}>{label}</button>
+              )}
             </div>
           </div>
         </div>
-      )}
+        <div className="studio-content" hidden={panel !== 'Simulation'}>
+          {summary}
+          {selectedCase === 3 && (case3.deadlockDetected || case3.trafficCycleActive) &&
+            <div role="status" className="twin-announcement">{case3.trafficCycleActive ?
+              'Both units delivered · Normal signal cycle resumed' : 'Junction conflict · Unit B diverted via Cubbon Road'}</div>}
+
+          {/* Primary HUD depending on selected case */}
+          {selectedCase === 1 ? (
+            <Case1SignalHUD
+              signals={signals}
+              stream={case1Stream}
+              dispatch={dispatch}
+              start={startDispatch}
+              demoMode={demoMode}
+              onToggleDemo={updateDemoMode}
+              onRunDemo={() => dispatchDemo(1)}
+              onResetDemo={() => resetDemo(1)}
+            />
+          ) : selectedCase === 2 ? (
+            <Case2HUD
+              signals={signals}
+              simulation={case2}
+              frozen={case2Frozen}
+              dispatch={dispatchCase2}
+              toggleFreeze={toggleCase2Freeze}
+              onReset={resetCase2}
+            />
+          ) : (
+            <Case3TelemetryHUD
+              case3={{...case3,signals}}
+              start={startDispatch}
+              dispatch={dispatch?.caseId === 3 ? dispatch : null}
+              demoMode={demoMode}
+              onToggleDemo={updateDemoMode}
+              onRunDemo={() => dispatchDemo(3)}
+              onResetDemo={() => resetDemo(3)}
+            />
+          )}
+        </div>
+      </aside>
     </main>
   );
 }

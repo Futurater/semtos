@@ -33,15 +33,71 @@ export async function GET(request) {
   });
 }
 
+// Keep wide-area network latency off the simulation clock. Drop intermediate frames.
+function publish(store, snapshot) {
+  const url = process.env.SEMTOS_RELAY;
+  if (!url || store.publishing) return;
+  store.publishing = true;
+  // Only send simulated coordinates and phase data to the relay.
+  const {timestamp,selectedCase,signals,vehicles,case1,case2,case3} = snapshot;
+  fetch(new URL('/publish', url), {
+    method: 'POST', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(2500),
+    headers: {authorization: 'Bearer ' + process.env.SEMTOS_KEY, 'Content-Type':'application/json'},
+    body: JSON.stringify({timestamp,selectedCase,signals,vehicles,case1,case2,case3})
+  }).then(async response => {
+    if (response.ok) {
+      const { phones, requestedCase, report } = await response.json();
+      store.phones = phones;
+      if (requestedCase === selectedCase && [1,2,3].includes(requestedCase)) {
+        store.phoneRequest = { id: requestedCase, time: Date.now(), report };
+      }
+      store.published = Date.now();
+    }
+  }).catch(() => {}).finally(() => { store.publishing = false; });
+}
+
 export async function POST(request) {
   try {
     const body = await request.json();
     const store = globalThis.__SEMTOS_V2X_STATE__;
 
     if (body.type === 'SNAPSHOT' && body.payload) {
+      // Give the active run precedence over a second idle tab or the overview.
+      const publisher = body.publisher || 'legacy';
+      const state = body.payload;
+      const current = state['case' + state.selectedCase];
+      const running = current?.isSimulationRunning && !current.trafficCycleActive;
+      // Route the demo phones to their paired dashboard even with an idle studio open.
+      const pairedDemo = body.studioOpen && request.headers.get('origin') === 'http://127.0.0.1:8790';
+      const rank = running ? 4 : state.signals?.signalPhase === 'MANUAL' ? 3
+        : pairedDemo ? 2 : body.studioOpen ? 1 : 0;
+      if (publisher !== store.owner && Date.now() - store.lastUpdated < 2500 && rank <= store.rank) {
+        return NextResponse.json({ ok: true, phones: store.phones ?? null, cloud: false });
+      }
+      // Keep the approved report separate from public snapshots, including browser storage.
+      if (running && store.phoneRequest?.id === state.selectedCase &&
+          body.approvedAt === store.phoneRequest.time && Date.now() - body.approvedAt < 30000) {
+        store.activeTrip = { ...store.phoneRequest, publisher };
+      }
+      if (!running || store.activeTrip?.publisher !== publisher || store.activeTrip?.id !== state.selectedCase ||
+          store.activeTrip?.time !== body.approvedAt) store.activeTrip = null;
+      if (store.activeTrip) {
+        clearTimeout(store.tripTimeout);
+        store.tripTimeout = setTimeout(() => { store.activeTrip = null; }, 5000);
+      }
+      store.owner = publisher;
+      store.rank = rank;
+      if (running || store.phoneRequest?.id !== state.selectedCase ||
+          Date.now() - store.phoneRequest?.time > 30000) store.phoneRequest = null;
       store.snapshot = body.payload;
       store.lastUpdated = Date.now();
-      return NextResponse.json({ ok: true });
+      publish(store, body.payload);
+      return NextResponse.json({ ok: true,
+        activeReport: store.activeTrip?.report ?? null,
+        phoneRequest: Date.now() - store.phoneRequest?.time < 30000 ? store.phoneRequest : null,
+        phones: Date.now() - store.published < 3500 ? store.phones : null,
+        cloud: process.env.SEMTOS_RELAY?.startsWith('https:') || false
+      });
     }
 
     if (body.type === 'COMMAND' && body.command) {

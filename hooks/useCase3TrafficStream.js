@@ -1,3 +1,5 @@
+import { detourMetrics, advanceDetour } from './corridorGeometry';
+import { RESPONSE_UNITS_PER_SECOND } from '../components/motion.js';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import * as THREE from 'three';
 
@@ -6,27 +8,20 @@ import * as THREE from 'three';
 const AMB_A_START_Z = 90.0;
 const AMB_A_LANE_X  = 2.2;
 const AMB_A_END_Z   = -120.0;
-const AMB_A_SPEED   = 0.55; // units per tick (~11 u/s)
 
 // Ambulance B (East Approach & North Block Detour):
 const AMB_B_START_X = 90.0;
 const AMB_B_LANE_Z  = -2.89; // East approach westbound lane
-const AMB_B_SPEED   = 0.60; // units per tick (~12 u/s)
 
-// Detour Waypoints mapped from user Free-Roam Camera Telemetry:
-// WP 0: East approach driving West (-X)
-// WP 1: Right turn into North Side Street (X <= 47.0) -> facing North (-Z)
-// WP 2: Left turn into Parallel West Avenue (Z <= -60.0) -> facing West (-X)
-// WP 3: Left turn into South Side Street (X <= -85.0) -> facing South (+Z)
-// WP 4: Right turn into Main Avenue (Z >= -2.89) -> facing West (-X), exiting West
+
 const DETOUR_WAYPOINTS = [
-  { id: 1, name: 'North Side Street Turn',  triggerAxis: 'x', triggerVal: 47.0,  condition: '<=', targetRot: 0,            nextDir: 'N' },
-  { id: 2, name: 'Parallel West Ave Turn',  triggerAxis: 'z', triggerVal: -60.0, condition: '<=', targetRot: Math.PI / 2,  nextDir: 'W' },
-  { id: 3, name: 'South Return Street Turn', triggerAxis: 'x', triggerVal: -87.0, condition: '<=', targetRot: Math.PI,       nextDir: 'S' },
-  { id: 4, name: 'Main Avenue Re-entry',    triggerAxis: 'z', triggerVal: -2.89, condition: '>=', targetRot: Math.PI / 2,  nextDir: 'W' },
+  { name: 'North Side Street Turn', targetRot: 0 },
+  { name: 'Parallel West Ave Turn', targetRot: Math.PI / 2 },
+  { name: 'South Return Street Turn', targetRot: Math.PI },
+  { name: 'Main Avenue Re-entry', targetRot: Math.PI / 2 },
 ];
 
-export function useCase3TrafficStream(active = true) {
+export function useCase3TrafficStream(active = true, manual) {
   const [state, setState] = useState({
     ambulanceA: {
       id: 'AMB_A',
@@ -67,12 +62,7 @@ export function useCase3TrafficStream(active = true) {
       timeRemaining: 15,
       activeArm: 'NONE',
     },
-    metrics: {
-      directJunctionDelaySec: 48,
-      macroDetourDurationSec: 18,
-      netTimeSavedSec: 30,
-      co2ReductionPct: 64,
-    },
+    metrics: detourMetrics,
     auditLogs: [],
   });
 
@@ -96,7 +86,6 @@ export function useCase3TrafficStream(active = true) {
   const posARef = useRef({ x: AMB_A_LANE_X, y: 0.55, z: AMB_A_START_Z, rotation: 0 });
   const posBRef = useRef({ x: AMB_B_START_X, y: 0.55, z: AMB_B_LANE_Z, rotation: Math.PI / 2 });
   const wpIndexBRef = useRef(0);
-  const rotTargetBRef = useRef(Math.PI / 2);
   const lastTickRef = useRef(0);
 
   const addLog = useCallback((msg, type = 'info') => {
@@ -120,7 +109,6 @@ export function useCase3TrafficStream(active = true) {
     cycleArmIndexRef.current = 0;
     cycleTimerRef.current = 15.0;
     wpIndexBRef.current = 0;
-    rotTargetBRef.current = Math.PI / 2;
     lastTickRef.current = performance.now();
 
     posARef.current = { x: AMB_A_LANE_X, y: 0.55, z: AMB_A_START_Z, rotation: 0 };
@@ -180,7 +168,6 @@ export function useCase3TrafficStream(active = true) {
     cycleArmIndexRef.current = 0;
     cycleTimerRef.current = 15.0;
     wpIndexBRef.current = 0;
-    rotTargetBRef.current = Math.PI / 2;
     lastTickRef.current = performance.now();
     posARef.current = { x: AMB_A_LANE_X, y: 0.55, z: AMB_A_START_Z, rotation: 0 };
     posBRef.current = { x: AMB_B_START_X, y: 0.55, z: AMB_B_LANE_Z, rotation: Math.PI / 2 };
@@ -244,17 +231,18 @@ export function useCase3TrafficStream(active = true) {
 
     const interval = setInterval(() => {
       const now = performance.now();
-      const elapsed = Math.min(1.2, Math.max(0.01, (now - (lastTickRef.current || now)) / 1000));
+      const elapsed = Math.min(0.2, Math.max(0, (now - (lastTickRef.current || now)) / 1000));
       lastTickRef.current = now;
       if (!activeRef.current || !simRunningRef.current || isFrozenRef.current) return;
 
-      const steps = Math.max(1, Math.round(elapsed / 0.05));
+      const steps = Math.max(1, Math.ceil(elapsed / 0.05));
+      const dt = elapsed / steps;
       for (let stepIdx = 0; stepIdx < steps; stepIdx++) {
         // ──────────────────────────────────────────────────────────────────────
         // 0. Post-Clearance Normal Traffic Signal Orchestration (Case 1 Functionality)
         // ──────────────────────────────────────────────────────────────────────
         if (trafficCycleActiveRef.current) {
-          cycleTimerRef.current -= 0.05;
+          cycleTimerRef.current -= dt;
           if (cycleTimerRef.current <= 0) {
             cycleArmIndexRef.current = (cycleArmIndexRef.current + 1) % CYCLE_SEQUENCE.length;
             cycleTimerRef.current = 15.0;
@@ -269,7 +257,8 @@ export function useCase3TrafficStream(active = true) {
         // ──────────────────────────────────────────────────────────────────────
         let currentZA = posARef.current.z;
         if (currentZA > AMB_A_END_Z) {
-          currentZA -= AMB_A_SPEED;
+          const hold = manual?.current && manual.current !== 'n' && currentZA >= 12;
+          currentZA = Math.max(hold ? 12 : AMB_A_END_Z, currentZA - RESPONSE_UNITS_PER_SECOND * dt);
         }
 
         let currentYA = 0.55;
@@ -280,69 +269,20 @@ export function useCase3TrafficStream(active = true) {
           const t = THREE.MathUtils.clamp((-15 - currentZA) / 35, 0, 1);
           currentYA = THREE.MathUtils.lerp(0.55, 0.75, t);
         }
-        posARef.current = { x: AMB_A_LANE_X, y: currentYA, z: currentZA, rotation: 0 };
+        posARef.current = { time: now, x: AMB_A_LANE_X, y: currentYA, z: currentZA, rotation: 0 };
 
         // ──────────────────────────────────────────────────────────────────────
         // 2. Advance Ambulance B along Detour Waypoint Path
         // ──────────────────────────────────────────────────────────────────────
-        let { x: currentXB, z: currentZB, rotation: rotB } = posBRef.current;
-        const wpIdx = wpIndexBRef.current;
-
-        if (wpIdx === 0) {
-          currentXB -= AMB_B_SPEED;
-          rotTargetBRef.current = Math.PI / 2;
-          if (currentXB <= DETOUR_WAYPOINTS[0].triggerVal) {
-            wpIndexBRef.current = 1;
-            rotTargetBRef.current = DETOUR_WAYPOINTS[0].targetRot;
-            addLog('Ambulance B reached Waypoint 1 (X: 47.0) — Turning Right onto North Side Street.', 'info');
-          }
-        } else if (wpIdx === 1) {
-          currentZB -= AMB_B_SPEED;
-          rotTargetBRef.current = 0;
-          if (currentZB <= DETOUR_WAYPOINTS[1].triggerVal) {
-            wpIndexBRef.current = 2;
-            rotTargetBRef.current = DETOUR_WAYPOINTS[1].targetRot;
-            addLog('Ambulance B reached Waypoint 2 (Z: -60.0) — Turning Left onto Parallel West Avenue.', 'info');
-          }
-        } else if (wpIdx === 2) {
-          currentXB -= AMB_B_SPEED;
-          rotTargetBRef.current = Math.PI / 2;
-          if (currentXB <= DETOUR_WAYPOINTS[2].triggerVal) {
-            wpIndexBRef.current = 3;
-            rotTargetBRef.current = DETOUR_WAYPOINTS[2].targetRot;
-            currentXB = -87.0;
-            addLog('Ambulance B reached Waypoint 3 (X: -87.0) — Turning Left onto South Return Street.', 'info');
-          }
-        } else if (wpIdx === 3) {
-          currentXB = -87.0;
-          currentZB += AMB_B_SPEED;
-          rotTargetBRef.current = Math.PI;
-          if (currentZB >= DETOUR_WAYPOINTS[3].triggerVal) {
-            wpIndexBRef.current = 4;
-            rotTargetBRef.current = DETOUR_WAYPOINTS[3].targetRot;
-            currentZB = -2.89;
-            addLog('Ambulance B returned to Main Avenue past Junction — Bypass Complete!', 'success');
-          }
-        } else {
-          currentZB = -2.89;
-          currentXB -= AMB_B_SPEED;
-          rotTargetBRef.current = Math.PI / 2;
+        const { x: currentXB, z: currentZB, leg: wpIdx } = advanceDetour(
+          posBRef.current.x, posBRef.current.z, wpIndexBRef.current, dt);
+        if (wpIdx !== wpIndexBRef.current) {
+          wpIndexBRef.current = wpIdx;
+          addLog(DETOUR_WAYPOINTS[wpIdx-1].name, wpIdx === 4 ? 'success' : 'info');
         }
-
-        rotB = THREE.MathUtils.lerp(rotB, rotTargetBRef.current, 0.2);
-
-        let currentYB = 0.55;
-        if (wpIdx === 1) {
-          const t = THREE.MathUtils.clamp((currentZB - (-2.89)) / (-60.0 - (-2.89)), 0, 1);
-          currentYB = THREE.MathUtils.lerp(0.55, 2.05, t);
-        } else if (wpIdx === 2) {
-          currentYB = 2.05;
-        } else if (wpIdx === 3) {
-          const t = THREE.MathUtils.clamp((currentZB - (-60.0)) / (-2.89 - (-60.0)), 0, 1);
-          currentYB = THREE.MathUtils.lerp(2.05, 0.55, t);
-        }
-
-        posBRef.current = { x: currentXB, y: currentYB, z: currentZB, rotation: rotB };
+        const rotB = wpIdx ? DETOUR_WAYPOINTS[wpIdx-1].targetRot : Math.PI/2;
+        const currentYB = 0.55 + 1.5 * THREE.MathUtils.clamp((-2.89-currentZB)/57.11,0,1);
+        posBRef.current = { time: now, x: currentXB, y: currentYB, z: currentZB, rotation: rotB };
 
         const ambACleared = currentZA <= -40.0;
         const ambBCleared = wpIdx === 4 && currentXB <= -135;
@@ -392,7 +332,7 @@ export function useCase3TrafficStream(active = true) {
         : wpIdx === 1
         ? 'Leg 2: North Side Street -> Turn 2 (Z: -60)'
         : wpIdx === 2
-        ? 'Leg 3: Parallel West Avenue -> Turn 3 (X: -85)'
+        ? 'Leg 3: Parallel West Avenue -> Turn 3 (X: -87)'
         : wpIdx === 3
         ? 'Leg 4: South Return Street -> Rejoining Main Ave'
         : 'Leg 5: Westbound Departure (Bypass Complete)';

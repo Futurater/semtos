@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; style-src 'unsafe-inline'; connect-src 'self'">
+<title>SEMTOS · Navigation</title>
+<style>
+:root{--ink:#122e39;--mint:#99f1d2;--deep:#073f3e;--teal:#006957;--muted:#536873;--line:#dce6e7;--shadow:0 4px 18px #102f4126,0 1px 4px #102f4114}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:#e5ecee;color:var(--ink);font:15px/1.4 system-ui,sans-serif;height:100vh;height:100dvh;overflow:hidden}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}canvas:active{cursor:grabbing}
+button,select,input{font:inherit;color:inherit;min-width:0}
+button{cursor:pointer;touch-action:manipulation;display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:44px;border:0;border-radius:14px;background:white;padding:0 13px;font-size:14px;font-weight:650}
+button:active{filter:brightness(.91)}button:disabled{opacity:.48}
+:focus-visible{outline:3px solid #2c85e1;outline-offset:2px}
+[hidden]{display:none!important}svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex:none}
+header,footer,.tools,#focus{position:absolute;box-shadow:var(--shadow)}
+header{top:12px;left:12px;right:12px;max-width:500px;display:flex;align-items:center;gap:11px;background:var(--deep);color:white;border-radius:21px;padding:14px}
+.arrow{display:grid;place-items:center;width:44px;height:48px;flex:none;background:#ffffff13;color:var(--mint);border-radius:14px}
+.arrow svg{width:32px;height:32px;stroke-width:2.5}
+header section{flex:1;min-width:0}
+#road{font-size:21px;line-height:1.2;letter-spacing:-.55px;display:block}
+#direction{display:block;font-size:12px;color:#c7e9e2;margin-top:3px}
+#link{padding:0 3px;background:transparent;color:white;gap:6px;font-size:12px}
+#link:before{content:'';width:8px;height:8px;border-radius:50%;background:#ffd07b}
+#link.live:before{background:#6cf6bb;box-shadow:0 0 0 3px #73ffbf22}
+#link.replay:before{background:#aacbff}
+.tools{top:var(--tools-top,102px);right:12px;overflow:hidden;border-radius:24px;background:white}
+.tools button{display:flex;width:46px;height:46px;padding:0;border-radius:0;font-size:22px}
+.tools button+button{border-top:1px solid var(--line)}
+#compass svg{width:28px;height:28px;stroke:none}
+footer{bottom:0;left:0;right:0;border-radius:26px 26px 0 0;background:white;padding:15px 16px 10px;max-width:520px}
+#focus{right:12px;top:-58px;color:#0759b8;border-radius:24px}
+#focus svg{width:18px}
+em{position:absolute;left:7px;top:-23px;font:10px system-ui;color:#314854;background:#ffffffdb;padding:2px 5px;border-radius:5px}
+.status,.row,nav,.selector,.actions{display:flex;align-items:center;gap:10px}
+.row{justify-content:space-between}
+.status{align-items:flex-start;gap:12px;padding:2px 1px 0}
+.status>section{min-width:0;flex:1;overflow-wrap:anywhere}
+#stateIcon{width:42px;height:42px;border-radius:14px;display:grid;place-items:center;flex:none;color:var(--teal);background:#dff6ed}
+#stateIcon svg{width:24px;height:24px}
+small,.eyebrow{color:var(--teal);font-size:11px;line-height:1.35;letter-spacing:1.05px;font-weight:750;text-transform:uppercase}
+h1,h2{font-size:21px;letter-spacing:-.58px;margin:3px 0 4px;line-height:1.18}
+p{font-size:14px;margin:0;color:var(--muted);line-height:1.42}
+nav{margin-top:14px;gap:4px;background:#eff4f5;border-radius:18px;padding:4px}
+nav button{padding:0 3px;flex:1;border-radius:14px;font-size:13px;min-height:46px;background:transparent;color:#455d68;gap:5px}
+nav button[aria-pressed=true]{background:white;box-shadow:0 1px 5px #122e3924;color:var(--teal)}
+#switch{padding:0 9px;font-size:13px;background:#edf4f6;color:#194d63;margin:-5px 0 0}
+#selector{border-radius:14px;background:#edf5ff;color:#145799;margin-bottom:14px;position:relative;gap:0}
+#selector svg{position:absolute;pointer-events:none;left:12px}
+#selector svg:last-child{left:auto;right:12px;width:17px}
+#target{appearance:none;font-weight:650;font-size:14px;border:0;background:transparent;width:100%;border-radius:14px;padding:0 34px 0 42px;height:46px;text-overflow:ellipsis}
+.urgent h1,.urgent small{color:#ab2526}.urgent{background:linear-gradient(#ffebe7,white 70%)}
+.urgent #stateIcon{color:white;background:#bf302d}
+.urgent #detail{font-weight:550;color:#662524}
+.urgent #selector{background:#ffffffd9;color:#802626}
+#player{gap:7px;margin-bottom:10px;border-bottom:1px solid var(--line);padding-bottom:8px}
+#player button,.close{padding:0;min-width:42px;color:var(--teal);background:#e9f5f1;border-radius:50%;height:42px}
+#player output{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+#seek{min-width:0;flex:1;margin:0;accent-color:var(--teal);height:38px}
+dialog{padding:0;border:none;border-radius:24px;width:min(94%,430px);max-height:94vh;max-height:94dvh;overflow:auto;overscroll-behavior:contain;color:var(--ink);box-shadow:var(--shadow)}
+dialog::backdrop{background:#081d29a6}
+dialog form,.body{padding:20px;display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+dialog h2{margin:3px 0 0;font-size:22px}
+.close{min-width:40px;min-height:40px;height:40px;color:var(--muted);background:#eef3f4}
+#picker button[value]:not(.close){justify-content:flex-start;min-height:64px;background:#f0f6f5;gap:12px;text-align:left}
+#picker .number{display:grid;place-items:center;background:#d7eee6;color:var(--teal);width:36px;height:36px;border-radius:12px;font-size:14px;flex:none}
+#picker button span:last-child{display:grid;gap:2px}
+#picker button i{font:400 12px system-ui;color:var(--muted)}
+.primary{background:var(--teal);color:white;min-height:48px}
+#trip{gap:10px;padding-bottom:0}
+#trip label{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;font-size:13px;font-weight:620}
+#trip input,#trip select{width:100%;border:1px solid #c9d6da;border-radius:11px;background:#f8fafb;padding:10px 9px;font:16px system-ui;min-height:45px}
+#trip .pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+#trip p{font-size:12px}
+#tripRoute{color:var(--teal);font-weight:650}
+#sample{width:100%;background:#ddf6ee;color:var(--deep);border:1px solid #9bd9c9}
+.actions{position:sticky;bottom:0;background:white;border-top:1px solid var(--line);padding:11px 0 15px}
+#begin{flex:1}
+#tripError{color:#ad232a}
+#connection p{line-height:1.55}
+@media(max-width:365px){
+  header{gap:8px;padding:11px}.arrow{width:36px;height:42px}#road{font-size:19px}#direction{font-size:11px}
+  footer{padding:13px 12px 9px}nav button{font-size:12px;gap:4px}nav svg{width:17px}
+  #stateIcon{width:34px;height:36px}.status{gap:8px}h1{font-size:19px}p{font-size:13px}
+  dialog form,.body{padding:16px}#trip .pair{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-height:680px){
+  header{top:7px;padding:9px}.arrow{height:40px}
+  footer{padding:11px 13px 7px}nav{margin-top:9px}#selector{margin-bottom:9px}#player{margin-bottom:6px;padding-bottom:5px}
+  h1{font-size:18px}p{font-size:13px}#focus{top:-51px}
+  .actions{position:static}
+}
+@media(orientation:landscape) and (min-width:540px),(min-width:850px){
+  header,footer{width:min(41%,390px);left:10px;border-radius:20px}
+  header{top:8px;gap:7px;padding:9px}.arrow{display:none}
+  footer{bottom:8px;padding:10px 12px}#stateIcon{display:none}
+  .tools{top:10px;right:10px}#focus{position:fixed;top:auto;bottom:26px;right:10px}
+  em{position:fixed;top:auto;left:auto;bottom:4px;right:5px}
+  #selector{margin-bottom:7px}nav{margin-top:7px}nav button{font-size:12px}nav svg{display:none}
+  h1,#road{font-size:18px}p{font-size:13px}
+}
+@media(max-height:440px) and (orientation:landscape){
+  header{padding:7px 10px}#direction{display:none}
+  .status{gap:4px}footer{max-height:calc(100% - 78px);overflow:auto}
+  #player{padding:0;margin-bottom:4px}#player output{font-size:10px}
+  #target{font-size:12px;padding-left:31px;padding-right:23px}
+  #selector svg{left:7px;width:17px}#selector svg:last-child{right:7px}
+  #phase{font-size:10px}
+}
+.tight .tools{display:flex;border-radius:18px}
+.tight .tools button{width:40px;height:40px;min-height:40px}
+.tight .tools button+button{border-top:0;border-left:1px solid var(--line)}
+.tight #focus{padding:0;width:44px}.tight #focus span{display:none}
+@media(max-height:490px) and (orientation:portrait){
+  footer{max-height:56vh;overflow:auto}
+  #focus{position:fixed;top:75px;right:auto;left:10px}
+}
+</style></head>
+<body>
+<svg aria-hidden="true" style="position:absolute;width:0;height:0">
+<defs>
+<symbol id="car" viewBox="0 0 24 24"><path d="M3 17v-5l3-7h12l3 7v5H3M4 11h16M6 14h2m8 0h2M5 17v2m14-2v2"/></symbol>
+<symbol id="medic" viewBox="0 0 24 24"><path d="M2 17V5h12v12M14 9h5l3 5v3h-2M8 8v5m-2.5-2.5h5M8 17h8"/><circle cx="6" cy="17" r="2"/><circle cx="18" cy="17" r="2"/></symbol>
+<symbol id="cross" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+<symbol id="radar" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m12 12 6-6M12 7a5 5 0 1 0 5 5"/><circle cx="12" cy="12" r="1"/></symbol>
+<symbol id="alert" viewBox="0 0 24 24"><path d="M5 17v-5a7 7 0 0 1 14 0v5M3 21h18M12 1v1M3 4l1 1m17-1-1 1M9 12a3 3 0 0 1 3-3"/></symbol>
+<symbol id="check" viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></symbol>
+<symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="4"/></symbol>
+<symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" d="M6 4l13 8-13 8Z"/></symbol>
+</defs></svg>
+<canvas aria-label="Simulation map of central Bengaluru"></canvas>
+<header>
+<div class="arrow"><svg viewBox="0 0 24 24"><path d="M12 21V3M5 10l7-7 7 7"/></svg></div>
+<section><b id="road">M.G. Road</b><span id="direction">Brigade junction · Bengaluru</span></section>
+<button class="badge" id="link" aria-label="Connection details">Finding…</button>
+</header>
+<div class="tools">
+<button id="compass" aria-label="Toggle north up"><svg viewBox="0 0 24 24"><path fill="#dc3c37" d="M12 1L6 13l6-2 6 2Z"/><path fill="#9eabb7" d="M12 23L6 13l6-2 6 2Z"/></svg></button>
+<button id="plus" aria-label="Zoom in">+</button><button id="minus" aria-label="Zoom out">−</button></div>
+<footer>
+<em>© OpenStreetMap contributors · ODbL</em>
+<button id="focus"><svg viewBox="0 0 24 24"><path d="M12 2 3 21l9-4 9 4Z" fill="currentColor"/></svg><span>Follow unit</span></button>
+<div id="player" class="row" hidden>
+<button id="toggle" aria-label="Pause replay"><svg><use href="#pause"/></svg></button>
+<input type="range" id="seek" aria-label="Replay position" min="0" step="0.1" value="0">
+<output id="elapsed"></output>
+<button id="stopReplay" aria-label="Exit replay"><svg><use href="#cross"/></svg></button>
+</div>
+<div class="selector" id="selector" hidden>
+<svg><use href="#car"/></svg>
+<select id="target" aria-label="Choose a car or follow the ambulance" hidden></select>
+<svg viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></svg>
+</div>
+<div class="status">
+<div id="stateIcon"><svg><use href="#radar"/></svg></div>
+<section>
+<div class="row"><small id="phase">SEMTOS · Simulation</small><button id="switch" hidden>Unit A ⇄</button></div>
+<h1 aria-live="polite">Finding dashboard…</h1>
+<p id="detail">Use the same Wi-Fi or try a demo offline.</p>
+</section></div>
+<nav aria-label="Simulation mode">
+<button id="drive"><svg><use href="#car"/></svg>Drive</button>
+<button id="respond"><svg><use href="#medic"/></svg>Respond</button>
+<button id="demo"><svg><use href="#play"/></svg>Demos</button>
+</nav>
+</footer>
+<dialog id="connection" aria-labelledby="connectionTitle"><div class="body">
+<small>SEMTOS · Simulation</small><h2 id="connectionTitle">Dashboard connection</h2>
+<p id="connectionText"></p>
+<p>Open SEMTOS on your computer and use the same Wi-Fi or hotspot. The app connects automatically. Cases 01–03 also work offline in Demos.</p>
+<button class="primary" id="dismiss">Got it</button>
+</div></dialog>
+<dialog id="intake" aria-labelledby="tripTitle">
+<form id="trip" autocomplete="off">
+<div class="row"><div><small>Respond · Simulation</small>
+<h2 id="tripTitle">New ambulance trip</h2></div>
+<button type="button" class="close" id="cancelTrip" aria-label="Cancel trip"><svg><use href="#cross"/></svg></button></div>
+<p id="tripRoute"></p>
+<button id="sample" type="button"><svg aria-hidden="true"><use href="#medic"/></svg><span>Fill demo details</span></button>
+<label id="unitField" hidden>Ambulance unit<select name="unit"><option value="0">Unit A</option><option value="1">Unit B</option></select></label>
+<div class="pair">
+<label>Driver name<input name="driver" required pattern=".*&#92;S.*" maxlength="60" placeholder="Full name" enterkeyhint="next"></label>
+<label>Registration<input name="registration" required pattern=".*[a-zA-Z0-9].*" maxlength="22" placeholder="KA 01 AB 1234" autocapitalize="characters" enterkeyhint="next"></label>
+</div>
+<label>Pickup location<input name="pickup" required pattern=".*&#92;S.*" maxlength="90" placeholder="Street or landmark" enterkeyhint="next"></label>
+<label>Destination hospital<input name="hospital" required pattern=".*&#92;S.*" maxlength="90" placeholder="Hospital name" enterkeyhint="next"></label>
+<label>Trip type<select name="reason" required><option value="">Select trip type</option><option>Emergency response</option><option>Hospital transfer</option><option>Scheduled transport</option></select></label>
+<div class="pair">
+<label>Patient condition<select name="condition" required><option value="">Select status</option><option value="1">Stable</option><option value="2">Deteriorating</option><option value="3">Critical</option><option value="4">Unknown</option><option value="5">Awaiting pickup</option></select></label>
+<label>Priority<select name="priority" required><option value="">Select level</option><option value="1">Routine</option><option value="2">Urgent</option><option value="3">Critical</option></select></label>
+</div>
+<p>Use fictional details. Live requests share only unit, condition and priority with the dashboard. Routes are preset.</p>
+<p role="alert" id="tripError" hidden></p>
+<div class="actions"><button type="submit" class="primary" id="begin">Start trip</button></div>
+</form></dialog>
+<dialog id="picker" aria-labelledby="pickerTitle"><form method="dialog">
+<div class="row"><div><small>SEMTOS · Offline</small><h2 id="pickerTitle">Choose a demo</h2></div>
+<button value="" class="close" aria-label="Close demos"><svg><use href="#cross"/></svg></button></div>
+<p>Follow a recorded 3D simulation on the map.</p>
+<button value="1"><span class="number">01</span><span>Ambulance priority<i>One unit on M.G. Road</i></span></button>
+<button value="2"><span class="number">02</span><span>Priority handoff<i>Two units share the junction</i></span></button>
+<button value="3"><span class="number">03</span><span>Dual response &amp; detour<i>A second unit takes a diversion</i></span></button>
+<button value="stop" class="primary">Return to live feed</button>
+</form></dialog>
+<script src="map.js"></script><script src="route.js"></script><script src="runs.js"></script><script src="app.js"></script>
+</body></html>

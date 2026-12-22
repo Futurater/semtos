@@ -1,3 +1,5 @@
+import { createPoseTrack, detourPose } from './motion';
+import { createPortal } from 'react-dom';
 import React, { Suspense, useRef, useState, useEffect, useMemo, useCallback } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Html, useProgress, PointerLockControls, TransformControls, useGLTF, Center, OrbitControls } from '@react-three/drei';
@@ -5,7 +7,7 @@ import * as THREE from 'three';
 import { CityScene } from './CityScene';
 import { Ambulance3D } from './Ambulance3D';
 import { TrafficManager } from './TrafficManager';
-import { ComputerVisionOverlay } from './ComputerVisionOverlay';
+import { ComputerVisionOverlay, TrackingContext } from './ComputerVisionOverlay';
 import { CASE2_EAST_YIELD_RADIUS } from './case2Simulation';
 
 function Loader() {
@@ -26,8 +28,10 @@ function Loader() {
 }
 
 function CameraTrackerBridge({ textRef }) {
+  const lastUpdate = useRef(-1);
   useFrame((state) => {
-    if (textRef && textRef.current) {
+    if (textRef?.current && !textRef.current.closest('[hidden]') && state.clock.elapsedTime - lastUpdate.current > .1) {
+      lastUpdate.current = state.clock.elapsedTime;
       const { x, y, z } = state.camera.position;
       
       const vector = new THREE.Vector3(0, 0, -1);
@@ -40,7 +44,7 @@ function CameraTrackerBridge({ textRef }) {
           heading = vector.z > 0 ? "SOUTH (+Z)" : "NORTH (-Z)";
       }
 
-      textRef.current.innerText = `X: ${x.toFixed(2)} | Y: ${y.toFixed(2)} | Z: ${z.toFixed(2)} | FACING: ${heading}`;
+      textRef.current.textContent = `X: ${x.toFixed(2)} | Y: ${y.toFixed(2)} | Z: ${z.toFixed(2)} | FACING: ${heading}`;
     }
   });
 
@@ -175,51 +179,49 @@ export function FreeRoamFlightCamera({ editing = false } = {}) {
     if (keys.current.a) camera.position.addScaledVector(right, -moveSpeed);
     if (keys.current.space) camera.position.addScaledVector(up, moveSpeed);
     if (keys.current.shift && !keys.current.w) camera.position.addScaledVector(up, -moveSpeed);
-  });
+  }, -0.5);
 
   return null;
 }
 
-function setCase1EntryShot(ambulancePosition, position, target) {
-  position.set(-103.50, 3.33, -2.89);
-  target.set(ambulancePosition.x, 2, ambulancePosition.z);
-}
-
 export function CinematicCamera({ ambulancePosition, isSimulationRunning }) {
   const currentLookAt = useRef(new THREE.Vector3(0, 3, 0));
+  const started = useRef(false);
 
   useFrame((state, delta) => {
     const targetPosition = new THREE.Vector3();
     const targetLookAt = new THREE.Vector3();
 
-    // PHASE 1: Fixed corner view watching side-street arrival
     if (!isSimulationRunning) {
       targetPosition.set(-13, 48, 19);
       targetLookAt.set(0, 0, 0);
-    } else if (ambulancePosition.x < -80) {
-      setCase1EntryShot(ambulancePosition, targetPosition, targetLookAt);
-    } 
-    // PHASE 2: IMMEDIATE FOLLOW - Lock behind ambulance as soon as it turns
-    else if (ambulancePosition.x >= -80 && ambulancePosition.x < -25) {
-      targetPosition.set(ambulancePosition.x - 18, 6, -2.89);
-      targetLookAt.set(ambulancePosition.x + 10, 2, -2.89);
-    } 
-    // PHASE 3: Intersection Hero Shot (Hold position to show Green Signal)
-    else if (ambulancePosition.x >= -25 && ambulancePosition.x < 10) {
-      targetPosition.set(-25, 8, -2.89);
-      targetLookAt.set(ambulancePosition.x, 2, ambulancePosition.z);
-    }
-    // PHASE 4: Bird's-Eye Command Center View
-    else {
-      targetPosition.set(0.03, 80.57, -1.22);
-      targetLookAt.set(0.03, 0, -1.22);
+    } else {
+      const { x, z } = ambulancePosition;
+      const follow = THREE.MathUtils.smoothstep(x, -96, -72);
+      const approach = THREE.MathUtils.smoothstep(x, -38, -14);
+      const overview = THREE.MathUtils.smoothstep(x, 4, 29);
+      targetPosition.set(
+        THREE.MathUtils.lerp(-100, x-18, follow), 9, -3.2
+      );
+      targetLookAt.set(x + 8*follow, 1.6, z);
+      targetPosition.lerp(new THREE.Vector3(-25, 10, -2.89), approach);
+      targetLookAt.x -= 8*approach;
+      targetPosition.lerp(new THREE.Vector3(.03, 80.57, 1), overview);
+      targetLookAt.lerp(new THREE.Vector3(.03, 0, -1.22), overview);
     }
 
-    // Smooth camera position and lookAt interpolation
+    // Start inside the avenue instead of flying through the perimeter buildings.
+    if (isSimulationRunning && !started.current) {
+      state.camera.position.copy(targetPosition);
+      currentLookAt.current.copy(targetLookAt);
+    }
+    started.current = isSimulationRunning;
     state.camera.position.lerp(targetPosition, 1 - Math.exp(-delta * 2));
-    currentLookAt.current.lerp(targetLookAt, 1 - Math.exp(-delta * 2.5));
+    // The first camera is close to the van. Track tightly until it passes the lens.
+    const aimRate = isSimulationRunning ? 10 - 7.5*THREE.MathUtils.smoothstep(ambulancePosition.x,-98,-78) : 2.5;
+    currentLookAt.current.lerp(targetLookAt, 1 - Math.exp(-delta * aimRate));
     state.camera.lookAt(currentLookAt.current);
-  });
+  }, -0.5);
 
   return null;
 }
@@ -240,10 +242,10 @@ export function AmbulanceApproachCamera({ ambulancePosition, isSimulationRunning
       targetLookAt = new THREE.Vector3(ambPos.x, 1.5, ambPos.z);
     }
 
-    state.camera.position.lerp(targetPosition, delta * 3.0);
-    currentLookAt.current.lerp(targetLookAt, delta * 3.5);
+    state.camera.position.lerp(targetPosition, 1 - Math.exp(-delta * 3.0));
+    currentLookAt.current.lerp(targetLookAt, 1 - Math.exp(-delta * 3.5));
     state.camera.lookAt(currentLookAt.current);
-  });
+  }, -0.5);
 
   return null;
 }
@@ -253,6 +255,7 @@ export function AmbulanceApproachCamera({ ambulancePosition, isSimulationRunning
 // ──────────────────────────────────────────────────────────────────────────────
 export function Case3DetourCamera({ ambulanceB }) {
   const currentLookAt = useRef(new THREE.Vector3(47, 2, -10));
+  const lastX = useRef(null);
 
   useFrame((state, delta) => {
     if (!ambulanceB || !ambulanceB.position) return;
@@ -261,25 +264,24 @@ export function Case3DetourCamera({ ambulanceB }) {
     const targetPosition = new THREE.Vector3();
     const targetLookAt = new THREE.Vector3(x, y + 1.6, z);
 
-    const wp = ambulanceB.currentWaypointIdx || 0;
-    if (wp === 0) {
-      // Leg 1: East approach trailing behind vehicle looking West (-X)
-      // Clamped to 87.0 so the camera never clips into the building facade behind X = 90
-      targetPosition.set(Math.min(x + 9, 87.0), y + 4.5, z);
-    } else if (wp === 1) {
-      // Leg 2: In North side street, camera trailing behind looking North (-Z)
-      targetPosition.set(x, y + 6.0, z + 14);
-    } else if (wp === 2) {
-      // Leg 3: In Parallel West Avenue, camera trailing behind looking West (-X)
-      targetPosition.set(x + 14, y + 6.0, z);
-    } else if (wp === 3) {
-      // Leg 4: In South return street, camera trailing behind looking South (+Z)
-      targetPosition.set(x, y + 6.0, z - 14);
-    } else {
-      // Leg 5: Re-entered Main Avenue, cruising West
-      targetPosition.set(x + 14, y + 6.0, z);
+    // Follow the actual heading through bends, avoiding a 90-degree camera jump.
+    const yaw = ambulanceB.position.rotation;
+    targetPosition.set(Math.min(x + 13*Math.sin(yaw), 87), y + 6, z + 13*Math.cos(yaw));
+    // Pass under the gantry on the approach to the first turn.
+    const clearance = THREE.MathUtils.smoothstep(Math.hypot(x-47,z+2.89), 9, 23);
+    targetPosition.y = y + THREE.MathUtils.lerp(3.2, 6, clearance);
+    if (x > 70) {
+      // Keep a lateral sightline when the van passes the perimeter wall.
+      const edge = THREE.MathUtils.smoothstep(x,70,85);
+      targetPosition.z += 7*edge;
+      targetPosition.y += 3*edge;
     }
 
+    if (lastX.current === null || Math.abs(x-lastX.current)>30) {
+      state.camera.position.copy(targetPosition);
+      currentLookAt.current.copy(targetLookAt);
+    }
+    lastX.current=x;
     state.camera.position.x = THREE.MathUtils.damp(state.camera.position.x, targetPosition.x, 3.5, dt);
     state.camera.position.y = THREE.MathUtils.damp(state.camera.position.y, targetPosition.y, 3.5, dt);
     state.camera.position.z = THREE.MathUtils.damp(state.camera.position.z, targetPosition.z, 3.5, dt);
@@ -288,7 +290,7 @@ export function Case3DetourCamera({ ambulanceB }) {
     currentLookAt.current.y = THREE.MathUtils.damp(currentLookAt.current.y, targetLookAt.y, 4.0, dt);
     currentLookAt.current.z = THREE.MathUtils.damp(currentLookAt.current.z, targetLookAt.z, 4.0, dt);
     state.camera.lookAt(currentLookAt.current);
-  });
+  }, -0.5);
 
   return null;
 }
@@ -312,7 +314,7 @@ export function Case3CorridorCamera({ ambulanceA }) {
     currentLookAt.current.y = THREE.MathUtils.damp(currentLookAt.current.y, targetLookAt.y, 4.0, dt);
     currentLookAt.current.z = THREE.MathUtils.damp(currentLookAt.current.z, targetLookAt.z, 4.0, dt);
     state.camera.lookAt(currentLookAt.current);
-  });
+  }, -0.5);
 
   return null;
 }
@@ -333,47 +335,32 @@ export function Case3OverviewCamera() {
     currentLookAt.current.y = THREE.MathUtils.damp(currentLookAt.current.y, targetLookAt.y, 3.0, dt);
     currentLookAt.current.z = THREE.MathUtils.damp(currentLookAt.current.z, targetLookAt.z, 3.0, dt);
     state.camera.lookAt(currentLookAt.current);
-  });
+  }, -0.5);
 
   return null;
 }
 
 function Case2CinematicCamera({ simulation }) {
-  const previousShot = useRef(null);
   const view = useMemo(() => ({
-    position: new THREE.Vector3(),
-    target: new THREE.Vector3(),
-    lookAt: new THREE.Vector3(),
+    position: new THREE.Vector3(), target: new THREE.Vector3(),
+    lookAt: new THREE.Vector3(), previousX:null,
   }), []);
 
   useFrame(({ camera }, delta) => {
-    const { east, north, phase } = simulation;
+    const { east, north } = simulation;
     const { position, target, lookAt } = view;
-    let shot;
-
-    if (east.x < -93) {
-      shot = 'eastAvenue';
-      setCase1EntryShot(east, position, target);
-      // Sightline through the open side of the perimeter building.
-      position.set(Math.max(-101, east.x + 8), 3.2, -7.1);
-    } else if (east.x >= -47 && east.x < -28) {
-      // A short look at the northbound queue during the eastbound green.
-      shot = 'northQueue';
-      position.set(-.8, 8.3, Math.min(64, north.z + 13));
-      target.set(north.x, 1.1, north.z - 5);
-    } else if (phase === 'approach' || phase === 'eastGreen' || phase === 'eastClearance') {
-      shot = 'eastCorridor';
-      position.set(east.x + 12, 12, 5.2);
-      target.set(east.x + .5, east.y + 1.3, east.z);
-    } else {
-      shot = 'junction';
-      position.set(-8, 50, 19);
-      target.set(-7, 0, 9);
-    }
-
-    if (shot !== previousShot.current) {
-      // Cut between the two approaches. A camera flight would cross buildings.
-      previousShot.current = shot;
+    // Rise out of the narrow entry street, then widen to include both approaches.
+    const open = THREE.MathUtils.smoothstep(east.x,-108,-86);
+    const handoff = THREE.MathUtils.smoothstep(east.x,-30,10);
+    const mix = THREE.MathUtils.lerp;
+    position.set(
+      mix(Math.max(-101,east.x+12),-8,handoff),
+      mix(3.5+8.5*open,49,handoff),
+      mix(-7.1+12.3*open,19,handoff)
+    );
+    target.set(mix(east.x+.5,0,handoff), (east.y+1.3)*(1-handoff),
+      mix(east.z,THREE.MathUtils.clamp(north.z*.5,-8,10),handoff));
+    if (view.previousX===null || east.x<view.previousX-5) {
       camera.position.copy(position);
       lookAt.copy(target);
     } else {
@@ -381,6 +368,7 @@ function Case2CinematicCamera({ simulation }) {
       camera.position.lerp(position, blend);
       lookAt.lerp(target, blend);
     }
+    view.previousX = east.x;
     camera.lookAt(lookAt);
   }, -0.5);
 
@@ -638,7 +626,18 @@ export function CctvOverlay() {
   );
 }
 
+function SampleMotion({ tracks, primary, secondary, running }) {
+  useFrame(() => {
+    const now = performance.now();
+    tracks.a.sample(primary, now, running);
+    tracks.b?.sample(secondary, now, running);
+  }, -2);
+  return null;
+}
+
 export function Canvas3D({
+  manual,
+  cameraHost,
   selectedCase = 1,
   vehiclesRef: externalVehiclesRef,
   ambulancePosition,
@@ -717,7 +716,7 @@ export function Canvas3D({
   const modeLabel = isFrozen
     ? 'FROZEN (Press F to Unfreeze)'
     : isRoadCam
-    ? 'CCTV ROAD CAM (AI Vision Active)'
+    ? 'Road camera · Simulated vehicle tracking'
     : boundaryMode
     ? 'BOUNDARY MODE (Unlocked)'
     : isFreeRoam
@@ -732,10 +731,16 @@ export function Canvas3D({
       : 'CAM: AMBULANCE B MACRO-DETOUR'
     : 'CINEMATIC';
 
-  // Primary position to pass to TrafficManager for yield evaluation
-  const primaryAmbPos = case2 ? case2.east : selectedCase === 3
-    ? (ambulanceA?.position || { x: 2.2, y: 0.5, z: 90.0 })
-    : (ambulancePosition || { x: -120, y: 0.5, z: -6.0 });
+  const primary = selectedCase === 3 ? ambulanceA?.position : ambulancePosition;
+  const secondary = useMemo(() => selectedCase === 3 && ambulanceB?.position
+    ? detourPose(ambulanceB.position, ambulanceB.currentWaypointIdx) : null,
+    [selectedCase, ambulanceB?.position, ambulanceB?.currentWaypointIdx]);
+  // Stable render poses are shared by the meshes, cameras and CV projection.
+  const tracks = useMemo(() => ({
+    a:createPoseTrack(), b:selectedCase === 3 ? createPoseTrack() : null
+  }), [selectedCase]);
+  const registry = useMemo(() => new Map(), []);
+  const primaryAmbPos = case2 ? case2.east : tracks.a.pose;
 
   return (
     <div style={{ position: 'relative', width: '100%', height: '100%', overflow: 'hidden' }}>
@@ -745,6 +750,8 @@ export function Canvas3D({
         shadows={{ type: THREE.PCFShadowMap }}
         camera={{ position: [0, 50, 150], fov: 45 }}
       >
+        {!case2 && <SampleMotion tracks={tracks} primary={primary} secondary={secondary}
+          running={isSimulationRunning && !isFrozen}/>}
         {/* Dark Mode Atmosphere */}
         <color attach="background" args={['#020617']} />
         <fog attach="fog" args={['#020617', 50, 400]} />
@@ -767,6 +774,7 @@ export function Canvas3D({
         {/* Fill light */}
         <directionalLight position={[-100, 50, -100]} intensity={0.3} />
 
+        <TrackingContext.Provider value={registry}>
         <Suspense fallback={<Loader />}>
           <CityScene isPreempted={isPreempted} />
           
@@ -774,26 +782,26 @@ export function Canvas3D({
             <>
               {case2.phase !== 'complete' && <><Ambulance3D
                 position={case2.east}
-                floatingLabel="High Priority"
+                trackingName="Eastbound ambulance"
+                floatingLabel={!isRoadCam && case2.phase==='eastGreen' ? 'High priority' : null}
                 corridorActive={case2.phase === 'eastGreen'}
                 ringColor="#38bdf8"
                 ringRadius={CASE2_EAST_YIELD_RADIUS}
                 showRing={case2.phase === 'eastGreen'}
-                livePosition
               />
-              <Ambulance3D position={case2.north} livePosition showRing={false} /></>}
+              <Ambulance3D position={case2.north} trackingName="Northbound ambulance" showRing={false} /></>}
             </>
           ) : selectedCase === 3 ? (
             <>
               {/* Dual Ambulances for Case 3 */}
-              <Ambulance3D position={ambulanceA?.position} ringColor="#3b82f6" label="AMB A (PRIORITY)" />
-              <Ambulance3D position={ambulanceB?.position} ringColor="#f59e0b" label="AMB B (DETOUR)" />
+              <Ambulance3D position={primaryAmbPos} trackingName="Unit A" ringColor="#3b82f6" label="AMB A (PRIORITY)" />
+              <Ambulance3D position={tracks.b.pose} trackingName="Unit B" ringColor="#f59e0b" label="AMB B (DETOUR)" />
               {/* Futuristic glowing cyan detour corridor with forward chevrons (shown when dispatched) */}
               {(isSimulationRunning || ambulanceB?.detourActive) && <NeonDetourRibbon />}
             </>
           ) : (
             /* Single Ambulance for Case 1 */
-            <Ambulance3D position={ambulancePosition} ringColor="#3b82f6" />
+            <Ambulance3D position={primaryAmbPos} ringColor="#3b82f6" />
           )}
 
           <TrafficLightOverlay
@@ -801,7 +809,7 @@ export function Canvas3D({
             nYellow={nYellow} sYellow={sYellow} eYellow={eYellow} wYellow={wYellow}
           />
           <CctvOverlay />
-          <TrafficManager
+          <TrafficManager manual={manual}
             selectedCase={selectedCase}
             ambulancePosition={primaryAmbPos}
             isPreempted={isPreempted}
@@ -813,15 +821,9 @@ export function Canvas3D({
             case2={case2}
             onCase2Change={onCase2Change}
           />
-          <ComputerVisionOverlay
-            canvasRef={cvCanvasRef}
-            vehiclesRef={vehiclesRef}
-            ambulancePosition={primaryAmbPos}
-            isSimulationRunning={isSimulationRunning}
-            isPreempted={isPreempted}
-            isActive={isRoadCam}
-          />
+          <ComputerVisionOverlay canvasRef={cvCanvasRef} isPreempted={isPreempted} isActive={isRoadCam}/>
         </Suspense>
+        </TrackingContext.Provider>
 
         {/* ── DEV TOOL: Click anywhere on the road to log exact 3D coordinates ── */}
         <mesh
@@ -851,90 +853,39 @@ export function Canvas3D({
           <Case2CinematicCamera simulation={case2} />
         ) : selectedCase === 3 ? (
           localCamMode === 'corridor' ? (
-            <Case3CorridorCamera ambulanceA={ambulanceA} />
+            <Case3CorridorCamera ambulanceA={{position:primaryAmbPos}} />
           ) : localCamMode === 'overview' ? (
             <Case3OverviewCamera />
           ) : (
-            <Case3DetourCamera ambulanceB={ambulanceB} />
+            <Case3DetourCamera ambulanceB={{position:tracks.b.pose}} />
           )
         ) : (
-          <CinematicCamera ambulancePosition={ambulancePosition} isSimulationRunning={isSimulationRunning} />
+          <CinematicCamera ambulancePosition={primaryAmbPos} isSimulationRunning={isSimulationRunning} />
         )}
       </Canvas>
 
-      {/* ── 2D HUD OVERLAYS (Positioned over Canvas) ── */}
-      <div className="camera-panel" style={{ position: 'fixed', top: case2 ? '20px' : '72px', right: '20px', pointerEvents: 'auto', zIndex: 50 }}>
-        <div className="bg-black/90 text-emerald-400 p-3 rounded-lg border border-emerald-500 font-mono text-sm whitespace-nowrap shadow-2xl backdrop-blur-md">
-          <div className={`${case2 ? '' : 'mb-2'} text-xs text-emerald-500 font-bold flex items-center justify-between gap-4`}>
-            {!case2 && <span>MODE: <span className="text-white font-semibold">{modeLabel}</span></span>}
-            <button onClick={onEditScenario} className="rounded border border-emerald-500/50 bg-emerald-950/60 px-2.5 py-1 text-[11px] text-emerald-300">
-              [E] Edit scenario
-            </button>
-            <button
-              onClick={() => {
-                setIsRoadCam(prev => !prev);
-                setIsFreeRoam(false);
-                setBoundaryMode(false);
-              }}
-              className={`px-2.5 py-1 rounded text-[11px] font-bold border transition ${
-                isRoadCam 
-                  ? 'bg-emerald-500 text-black border-emerald-400 shadow-[0_0_10px_#22c55e]'
-                  : 'bg-emerald-950/60 text-emerald-300 border-emerald-500/50 hover:bg-emerald-900/80'
-              }`}
-            >
-              {isRoadCam ? 'Road camera active' : 'Road camera [V]'}
-            </button>
-          </div>
-
-          {/* Quick Camera Navigation Buttons */}
-          {selectedCase === 3 && (
-            <div className="flex items-center gap-1.5 mb-2 pb-2 border-b border-emerald-900/60 text-[11px]">
-              <span className="text-slate-400 text-[10px]">CAM:</span>
-              <button
-                onClick={() => setCameraMode('detour')}
-                className={`px-2 py-0.5 rounded font-bold border text-[10px] transition ${
-                  !isRoadCam && !isFreeRoam && localCamMode === 'detour'
-                    ? 'bg-amber-500 text-black border-amber-400'
-                    : 'bg-slate-900 text-amber-300 border-amber-500/40 hover:bg-amber-950/50'
-                }`}
-              >
-                Unit B · detour
-              </button>
-              <button
-                onClick={() => setCameraMode('corridor')}
-                className={`px-2 py-0.5 rounded font-bold border text-[10px] transition ${
-                  !isRoadCam && !isFreeRoam && localCamMode === 'corridor'
-                    ? 'bg-blue-500 text-white border-blue-400'
-                    : 'bg-slate-900 text-blue-300 border-blue-500/40 hover:bg-blue-950/50'
-                }`}
-              >
-                Unit A · corridor
-              </button>
-              <button
-                onClick={() => setCameraMode('overview')}
-                className={`px-2 py-0.5 rounded font-bold border text-[10px] transition ${
-                  !isRoadCam && !isFreeRoam && localCamMode === 'overview'
-                    ? 'bg-purple-500 text-white border-purple-400'
-                    : 'bg-slate-900 text-purple-300 border-purple-500/40 hover:bg-purple-950/50'
-                }`}
-              >
-                Overview
-              </button>
-            </div>
+      {cameraHost && createPortal(
+        <div className="studio-tools">
+          <small>Camera view</small>
+          {selectedCase === 3 && Object.entries({ corridor: 'Unit A · corridor', detour: 'Unit B · detour', overview: 'Junction overview' }).map(([mode, label]) =>
+            <button key={mode} aria-pressed={!isRoadCam && !isFreeRoam && localCamMode === mode}
+              onClick={() => setCameraMode(mode)}>{label}</button>
           )}
-
-          {!case2 && (
-            <>
-              <div className="text-xs text-slate-400 mb-1 flex items-center gap-2">
-                <span className="cursor-pointer hover:text-white" onClick={() => setIsFreeRoam(prev => !prev)}>[C] Free Roam</span> |
-                <span>[F] Freeze</span> |
-                <span className="cursor-pointer hover:text-white" onClick={() => setIsRoadCam(prev => !prev)}>[V] Road Cam</span>
-              </div>
-              <strong>CAMERA:</strong> <span ref={camTrackerTextRef} className="text-slate-200">Loading...</span>
-            </>
-          )}
-        </div>
-      </div>
+          <button aria-pressed={isRoadCam} onClick={() => {
+            setIsRoadCam(prev => !prev);
+            setIsFreeRoam(false);
+            setBoundaryMode(false);
+          }}>Road camera <kbd>V</kbd></button>
+          {!case2 && <>
+            <button aria-pressed={isFreeRoam} onClick={() => setIsFreeRoam(prev => !prev)}>Free roam <kbd>C</kbd></button>
+            <p>{modeLabel}</p>
+            <code ref={camTrackerTextRef}>Loading…</code>
+          </>}
+          <small>Scenario</small>
+          <button onClick={onEditScenario}>Edit scenario <kbd>E</kbd></button>
+          <p>Press F to pause or resume.</p>
+        </div>, cameraHost
+      )}
 
       {/* ── 2D FULLSCREEN COMPUTER VISION CANVAS ── */}
       <canvas

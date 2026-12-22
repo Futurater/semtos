@@ -1,18 +1,17 @@
 // hooks/useTrafficStream.js
+import { RESPONSE_UNITS_PER_SECOND } from '../components/motion.js';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import {
-  CASE1_AMBULANCE_SPEED,
   CASE1_AMBULANCE_START_X as AMB_START_X,
   CASE1_AMBULANCE_LANE_Z as AMB_LANE_Z,
   CASE1_PREEMPTION_X as AVE_ENTRY_X,
 } from '../components/standardTraffic';
 
 // Ambulance starts far West on the main avenue and drives East (along +X).
-const AMB_SPEED_DX     = CASE1_AMBULANCE_SPEED / 20; // units per 50 ms tick
 const AMB_WRAP_X       =  150;
 const CLEARED_X        =   15;   // fires N_RELEASE sequential sequence
 
-export function useTrafficStream(useMockData = true) {
+export function useTrafficStream(useMockData = true, manual) {
   const [state, setState] = useState({
     ambulancePosition: { x: AMB_START_X, y: 0.5, z: AMB_LANE_Z, rotation: -Math.PI / 2 },
     isSimulationRunning: false,
@@ -111,10 +110,11 @@ export function useTrafficStream(useMockData = true) {
     addLog('System ready. Complete ambulance intake to dispatch.');
     const interval = setInterval(() => {
       const now = performance.now();
-      const dt = Math.min(1.5, Math.max(0.01, (now - (lastTickRef.current || now)) / 1000));
+      const dt = Math.min(0.2, Math.max(0, (now - (lastTickRef.current || now)) / 1000));
       lastTickRef.current = now;
       if (!simRunningRef.current || isFrozenRef.current) return;
-      xRef.current += CASE1_AMBULANCE_SPEED * dt;
+      const hold = manual?.current && manual.current !== 'e' && xRef.current <= -12;
+      xRef.current = Math.min(hold ? -12 : Infinity, xRef.current + RESPONSE_UNITS_PER_SECOND * dt);
       const x = xRef.current;
 
       if (!avenueEventFiredRef.current && x >= AVE_ENTRY_X) {
@@ -137,7 +137,7 @@ export function useTrafficStream(useMockData = true) {
         });
         return;
       }
-      update({ ambulancePosition: { x, y: 0.5, z: AMB_LANE_Z, rotation: -Math.PI / 2 } });
+      update({ ambulancePosition: { time: now, x, y: 0.5, z: AMB_LANE_Z, rotation: -Math.PI / 2 } });
     }, 50);
     return () => clearInterval(interval);
   }, [useMockData, addLog, update]);
